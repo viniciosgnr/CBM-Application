@@ -378,10 +378,10 @@ export default function MainPage() {
     return calculateOverallHealth(currentKpiEquipments, selectedKpiTechnology);
   }, [currentKpiEquipments, selectedKpiTechnology]);
 
-  // CBMnet Fleet Risk Summary (Fault Risk, Compliance Risk, CBM Total Risk for selected technology)
+  // CBMnet Fleet Summary (CBM Condition Score, PM Compliance Score, Overall CBM Score for selected technology & month)
   const fleetRiskSummary = useMemo(() => {
-    return calculateFleetCbmRiskSummary(currentKpiEquipments, selectedKpiTechnology);
-  }, [currentKpiEquipments, selectedKpiTechnology]);
+    return calculateFleetCbmRiskSummary(currentKpiEquipments, selectedKpiTechnology, selectedKpiMonth);
+  }, [currentKpiEquipments, selectedKpiTechnology, selectedKpiMonth]);
 
   // Reports state
   const [reports, setReports] = useState<AnalysisReport[]>([]);
@@ -503,14 +503,22 @@ export default function MainPage() {
           deducted += score;
           atRisk++;
         } else if (cond.includes('Tier 2') || cond.includes('Degraded')) {
-          const score = crit === 'High' ? 8 : crit === 'Medium' ? 6 : 2;
+          const score = crit === 'High' ? 9 : crit === 'Medium' ? 6 : 3;
+          deducted += score;
+          atRisk++;
+        } else if (cond.includes('Tier 3')) {
+          const score = crit === 'High' ? 6 : crit === 'Medium' ? 4 : 2;
           deducted += score;
           atRisk++;
         }
 
-        const activeReason = selectedKpiTechnology === 'Vibration'
-          ? (eq.vibrationNonCollectionReason || eq.nonCollectionReason)
-          : (eq.lubeOilNonCollectionReason || eq.nonCollectionReason);
+        const rawReason = selectedKpiTechnology === 'Vibration'
+          ? eq.vibrationNonCollectionReason
+          : eq.lubeOilNonCollectionReason;
+        const rawReasonDate = selectedKpiTechnology === 'Vibration'
+          ? eq.vibrationNonCollectionDate
+          : eq.lubeOilNonCollectionDate;
+        const activeReason = (!rawReasonDate || rawReasonDate.startsWith(cfg.key)) ? rawReason : null;
         if (activeReason && activeReason.trim() !== '') {
           overdueCount++;
         }
@@ -571,6 +579,7 @@ export default function MainPage() {
   const [selectedBulkTags, setSelectedBulkTags] = useState<Set<string>>(new Set());
   const [bulkConfirmModalOpen, setBulkConfirmModalOpen] = useState(false);
   const [isBulkUpdating, setIsBulkUpdating] = useState(false);
+  const [bulkUpdateTechnology, setBulkUpdateTechnology] = useState<'Vibration' | 'Lub Oil'>('Vibration');
 
   const selectedBulkEquipments = useMemo(() => {
     return equipments.filter(e => selectedBulkTags.has(e.tag));
@@ -953,12 +962,24 @@ export default function MainPage() {
         await fetchReports();
         
         // Update currently selected equipment view statuses with server resolved values
+        const nowFormatted = new Date().toLocaleString('en-GB');
         setSelectedEquipment({
           ...selectedEquipment,
           vibrationStatus: newReport.vibrationStatus,
           lubeOilStatus: newReport.lubeOilStatus,
           condition: newReport.overallCondition,
-          lastUpdate: new Date().toLocaleString('en-GB'),
+          lastUpdate: nowFormatted,
+          ...(analysisType === 'Vibration'
+            ? {
+                lastVibrationUpdate: nowFormatted,
+                vibrationNonCollectionReason: null,
+                vibrationNonCollectionDate: null,
+              }
+            : {
+                lastLubeOilUpdate: nowFormatted,
+                lubeOilNonCollectionReason: null,
+                lubeOilNonCollectionDate: null,
+              }),
         });
         
         await fetchEquipmentHistory(selectedEquipment.tag);
@@ -987,12 +1008,16 @@ export default function MainPage() {
           ? {
               vibrationNonCollectionReason: payload.reason,
               vibrationNonCollectionDate: payload.date,
-              nonCollectionReason: payload.reason,
+              ...(!selectedEquipment.lubeOilNonCollectionDate
+                ? { lubeOilNonCollectionReason: null }
+                : {}),
             }
           : {
               lubeOilNonCollectionReason: payload.reason,
               lubeOilNonCollectionDate: payload.date,
-              nonCollectionReason: payload.reason,
+              ...(!selectedEquipment.vibrationNonCollectionDate
+                ? { vibrationNonCollectionReason: null }
+                : {}),
             };
 
       const res = await fetch(
@@ -1036,23 +1061,32 @@ export default function MainPage() {
       const res = await fetch('/api/equipments/bulk-update', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tags: tagsArray }),
+        body: JSON.stringify({
+          tags: tagsArray,
+          technology: bulkUpdateTechnology,
+        }),
       });
       if (res.ok) {
         const data = await res.json();
         setEquipments(prev => prev.map(eq => {
           if (selectedBulkTags.has(eq.tag)) {
+            if (bulkUpdateTechnology === 'Lub Oil') {
+              return {
+                ...eq,
+                lastUpdate: data.updatedDate,
+                lastLubeOilUpdate: data.updatedDate,
+                lubeOilStatus: 'Good - Tier 4',
+                lubeOilNonCollectionReason: null,
+                lubeOilNonCollectionDate: null,
+              };
+            }
             return {
               ...eq,
               lastUpdate: data.updatedDate,
               lastVibrationUpdate: data.updatedDate,
-              lastLubeOilUpdate: data.updatedDate,
               vibrationStatus: 'Good - Tier 4',
-              lubeOilStatus: 'Good - Tier 4',
-              condition: 'Good - Tier 4',
-              nonCollectionReason: null,
               vibrationNonCollectionReason: null,
-              lubeOilNonCollectionReason: null,
+              vibrationNonCollectionDate: null,
             };
           }
           return eq;
@@ -1431,71 +1465,182 @@ export default function MainPage() {
     { key: 'lastUpdate', header: 'Last Update' },
   ];
 
-  // Definição de colunas para Tabela de Recomendações (Reports) - 11 colunas conforme ISO 14224
+  // Compact Figma Pill Badge for CBM Status in Recommendations table (T1 - Critical, T2 - Degraded, T3 - Good, T4 - Good)
+  const getCompactCbmStatusBadge = (status?: string | null) => {
+    const s = (status || '').toUpperCase();
+    if (s.includes('CRITICAL') || s.includes('TIER 1') || s.includes('T1')) {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-[#e05252] text-white whitespace-nowrap shadow-sm">
+          T1 - Critical
+        </span>
+      );
+    }
+    if (s.includes('DEGRADED') || s.includes('TIER 2') || s.includes('T2')) {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-[#f59e0b] text-[#090d16] whitespace-nowrap shadow-sm">
+          T2 - Degraded
+        </span>
+      );
+    }
+    if (s.includes('TIER 3') || s.includes('T3')) {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-[#eab308] text-[#090d16] whitespace-nowrap shadow-sm">
+          T3 - Good
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-[#84cc16] text-[#090d16] whitespace-nowrap shadow-sm">
+        T4 - Good
+      </span>
+    );
+  };
+
+  // Definição de colunas para Tabela de Recomendações (Reports) - 12 colunas ajustadas para caber 100% na tela como no Figma
   const reportColumns = [
-    { key: 'fpso', header: 'FPSO' },
+    {
+      key: 'fpso',
+      header: 'FPSO',
+      widthClass: 'w-[4.5%]',
+      render: (val: string) => (
+        <span className="text-text-primary font-medium text-[11px]">{val}</span>
+      ),
+    },
     {
       key: 'tagNumber',
       header: 'Tag Number',
-      render: (val: string) => <span className="font-semibold text-text-primary">{val}</span>
+      widthClass: 'w-[8.5%]',
+      render: (val: string) => (
+        <span
+          className="font-semibold text-text-primary text-[11px] leading-snug line-clamp-2 break-all"
+          title={val}
+        >
+          {val}
+        </span>
+      ),
     },
-    { key: 'name', header: 'Name' },
-    { 
-      key: 'equipmentClass', 
-      header: 'Equipment Class',
-      render: (val: string) => <span className="font-medium text-text-primary">{formatEquipmentClass(val)}</span>
-    },
-    { key: 'analysisType', header: 'Analysis Type' },
-    { key: 'shortDescription', header: 'Short Description' },
-    { key: 'cbmStatus', header: 'CBM Status', render: (val: string) => getStatusDot(val) },
     {
-      key: 'tasksCompleted',
-      header: 'Tasks Completed',
-      render: (val: string, row: Record<string, string>) => {
-        const total = Number(row.totalTasksCount || 0);
-        if (total > 0) {
-          return (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setTaskDrawerFilterReportId(Number(row.id));
-                setTaskDrawerInitialView('list');
-                setTaskDrawerOpen(true);
-              }}
-              className="text-[#60a5fa] hover:text-[#93c5fd] hover:underline font-semibold text-xs cursor-pointer transition-colors px-1 py-0.5 rounded"
-              title={`View linked tasks (${val} completed)`}
-            >
-              {val}
-            </button>
-          );
-        }
+      key: 'name',
+      header: 'Name',
+      widthClass: 'w-[9%]',
+      render: (val: string) => (
+        <span
+          className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
+          title={val}
+        >
+          {val}
+        </span>
+      ),
+    },
+    {
+      key: 'equipmentClass',
+      header: 'Equipment Class',
+      widthClass: 'w-[9.5%]',
+      render: (val: string) => {
+        const formatted = formatEquipmentClass(val);
         return (
-          <span className="text-[#64748b] font-medium text-xs select-none px-1 py-0.5">
-            {val || '0/0'}
+          <span
+            className="font-medium text-text-primary text-[11px] leading-snug line-clamp-2"
+            title={formatted}
+          >
+            {formatted}
           </span>
         );
       },
     },
-    { 
-      key: 'cbmCaseStatus', 
-      header: 'CBM Case Status', 
-      render: (val: string) => getCaseStatusBadge(val) 
-    },
-    { key: 'failureModeDescription', header: 'Failure Mode Description' },
-    { key: 'raisedDate', header: 'Raised Date' },
-    { key: 'raisedBy', header: 'Raised By' },
-    { 
-      key: 'recommendation', 
-      header: 'Recommendation',
+    {
+      key: 'analysisType',
+      header: 'Analysis Type',
+      widthClass: 'w-[7.5%]',
       render: (val: string) => (
-        <span 
-          className="block max-w-[280px] truncate text-[#a2b4cd]" 
+        <span
+          className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
           title={val}
         >
-          {val ? val.replace(/\s+/g, ' ') : '-'}
+          {val}
         </span>
-      )
+      ),
+    },
+    {
+      key: 'shortDescription',
+      header: 'Short Description',
+      widthClass: 'w-[9.5%]',
+      render: (val: string) => (
+        <span
+          className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
+          title={val}
+        >
+          {val}
+        </span>
+      ),
+    },
+    {
+      key: 'cbmStatus',
+      header: 'CBM Status',
+      widthClass: 'w-[8.5%]',
+      render: (val: string) => getCompactCbmStatusBadge(val),
+    },
+    {
+      key: 'cbmCaseStatus',
+      header: 'CBM Case Status',
+      widthClass: 'w-[9.5%]',
+      render: (val: string) => (
+        <div className="truncate" title={val}>
+          {getCaseStatusBadge(val)}
+        </div>
+      ),
+    },
+    {
+      key: 'failureModeDescription',
+      header: 'Failure Mode Description',
+      widthClass: 'w-[9.5%]',
+      render: (val: string) => (
+        <span
+          className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
+          title={val}
+        >
+          {val}
+        </span>
+      ),
+    },
+    {
+      key: 'raisedDate',
+      header: 'Raised Date',
+      widthClass: 'w-[7.5%]',
+      render: (val: string) => (
+        <span className="text-[#cbd5e1] text-[11px] whitespace-nowrap">
+          {val}
+        </span>
+      ),
+    },
+    {
+      key: 'raisedBy',
+      header: 'Raised By',
+      widthClass: 'w-[8%]',
+      render: (val: string) => (
+        <span
+          className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
+          title={val}
+        >
+          {val}
+        </span>
+      ),
+    },
+    {
+      key: 'recommendation',
+      header: 'Recommendation',
+      widthClass: 'w-[8.5%]',
+      render: (val: string) => {
+        const clean = val ? val.replace(/\s+/g, ' ') : '-';
+        return (
+          <span
+            className="text-[#a2b4cd] text-[11px] leading-snug line-clamp-2"
+            title={clean}
+          >
+            {clean}
+          </span>
+        );
+      },
     },
   ];
 
@@ -1997,6 +2142,7 @@ export default function MainPage() {
                   title="Recommendations & Analysis Outcomes Register" 
                   columns={reportColumns} 
                   data={formattedReports} 
+                  fitColumns={true}
                   onRowClick={handleReportRowClick}
                 />
               )}
@@ -2172,18 +2318,18 @@ export default function MainPage() {
 
             {/* Row 1: 3 KPI Snapshot Cards Side-by-Side */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {/* Card 1: Fault Risk & Overall Health */}
+              {/* Card 1: CBM Condition Score */}
               <KpiMetricCard
-                title={kpiFpsoLabel === 'All FPSOs' ? 'Fault Risk & Overall Health' : `${kpiFpsoLabel} Fault Risk & Health`}
-                subtitle="Fleet Mechanical Integrity"
+                title={kpiFpsoLabel === 'All FPSOs' ? 'CBM Condition Score' : `${kpiFpsoLabel} CBM Condition Score`}
+                subtitle="Surveillance Condition Score"
                 value={`${overallHealthData.healthPercentage}%`}
-                infoTitle="Fault Risk & Fleet Health Methodology"
+                infoTitle="CBM Condition Score Methodology"
                 infoContent={
                   <div className="space-y-2">
                     <div>
                       <span className="font-semibold text-accent-blue block text-[11px]">Formula:</span>
                       <code className="text-[10px] block mt-0.5 bg-[#141a29] p-1.5 rounded border border-[#232d48]">
-                        Fault Risk = Condition Tier (1 to 4) × IFS Criticality (1 to 3)
+                        Condition Score = Condition Tier (1 to 4) × IFS Criticality (1 to 3)
                       </code>
                       <span className="text-[10px] text-text-muted mt-0.5 block">Scale: 1 to 12 pts (Critical: ≥12, High: 8-11, Medium: 4-7, Low: 1-3)</span>
                     </div>
@@ -2191,38 +2337,38 @@ export default function MainPage() {
                     <div className="border-t border-[#1e2538] pt-1.5">
                       <span className="font-semibold text-accent-blue block text-[11px]">Variables:</span>
                       <ul className="list-disc pl-4 text-[10px] space-y-0.5 text-[#94a3b8]">
-                        <li><strong className="text-[#f8fafc]">Condition:</strong> Worst of Vibration & Lube Oil (Tier 1 Crit = 4, Tier 2 Deg = 3, Tier 3 Good = 2, Tier 4 Good = 1).</li>
+                        <li><strong className="text-[#f8fafc]">Condition:</strong> Selected Technology Status (Tier 1 Crit = 4, Tier 2 Deg = 3, Tier 3 Good = 2, Tier 4 Good = 1).</li>
                         <li><strong className="text-[#f8fafc]">IFS Criticality:</strong> High / SECE = 3, Medium = 2, Low = 1 (from IFS RAM master).</li>
                       </ul>
                     </div>
 
                     <div className="border-t border-[#1e2538] pt-1.5">
-                      <span className="font-semibold text-accent-blue block text-[11px]">Fleet Health Deduction (100%):</span>
+                      <span className="font-semibold text-accent-blue block text-[11px]">Fleet Condition Deduction (100%):</span>
                       <p className="text-[10px] text-[#94a3b8] leading-tight">
-                        Max fleet potential is <code>N × 12 pts</code>. Machines with active anomalies (Tier 1 & 2) deduct their Fault Risk score. Tier 3 & 4 deduct 0.
+                        Max fleet potential is <code>N × 12 pts</code>. Machines in Tier 1, Tier 2, and Good - Tier 3 deduct their Condition Score. Good - Tier 4 machines deduct 0.
                       </p>
                       <code className="text-[10px] block mt-1 bg-[#141a29] p-1.5 rounded border border-[#232d48]">
-                        Health % = [(Max Points - Deductions) / Max Points] × 100%
+                        CBM Condition Score % = [(Max Points - Deductions) / Max Points] × 100%
                       </code>
                     </div>
                   </div>
                 }
               />
 
-              {/* Card 2: Compliance Risk (FAR Overdue PM Matrix) */}
+              {/* Card 2: PM Compliance Score */}
               <KpiMetricCard
-                title="Compliance Risk (Overdue PM)"
-                subtitle="PM Schedule Adherence"
+                title="PM Compliance Score"
+                subtitle="Collection Schedule Adherence"
                 value={`${fleetRiskSummary.compliancePercentage}%`}
-                infoTitle="Compliance Risk & Overdue PM Methodology"
+                infoTitle="PM Compliance Score Methodology"
                 infoContent={
                   <div className="space-y-2">
                     <div>
                       <span className="font-semibold text-accent-blue block text-[11px]">Formula:</span>
                       <code className="text-[10px] block mt-0.5 bg-[#141a29] p-1.5 rounded border border-[#232d48]">
-                        Compliance Risk = IFS Criticality (1 to 3) × Overdue Index (0 to 5)
+                        Compliance Deduction = IFS Criticality (1 to 3) × Overdue Index (0 to 5)
                       </code>
-                      <span className="text-[10px] text-text-muted mt-0.5 block">Scale: 0 to 15 pts (Worst of Vibration & Lube Oil delay)</span>
+                      <span className="text-[10px] text-text-muted mt-0.5 block">Scale: 0 to 15 pts (All 11 Non-Collection Reasons also contribute to deductions)</span>
                     </div>
 
                     <div className="border-t border-[#1e2538] pt-1.5">
@@ -2243,28 +2389,28 @@ export default function MainPage() {
                     <div className="border-t border-[#1e2538] pt-1.5">
                       <span className="font-semibold text-accent-blue block text-[11px]">Fleet Compliance Deduction (100%):</span>
                       <p className="text-[10px] text-[#94a3b8] leading-tight">
-                        Max fleet potential is <code>N × 15 pts</code>. Every overdue machine deducts its Compliance Risk score.
+                        Max fleet potential is <code>N × 15 pts</code>. Every overdue machine (including all 11 Non-Collection Reasons) deducts its Compliance score.
                       </p>
                       <code className="text-[10px] block mt-1 bg-[#141a29] p-1.5 rounded border border-[#232d48]">
-                        Compliance % = [(Max Points - Deductions) / Max Points] × 100%
+                        PM Compliance Score % = [(Max Points - Deductions) / Max Points] × 100%
                       </code>
                     </div>
                   </div>
                 }
               />
 
-              {/* Card 3: CBM Total Risk */}
+              {/* Card 3: Overall CBM Score */}
               <KpiMetricCard
-                title="CBM Total Risk"
-                subtitle="Combined Operational Health"
+                title="Overall CBM Score"
+                subtitle="Combined Condition & Compliance"
                 value={`${fleetRiskSummary.totalHealthPercentage}%`}
-                infoTitle="CBM Total Risk Methodology (CBMnet §1.6)"
+                infoTitle="Overall CBM Score Methodology (CBMnet §1.6)"
                 infoContent={
                   <div className="space-y-2">
                     <div>
                       <span className="font-semibold text-accent-blue block text-[11px]">Formula (CBMnet Aligned):</span>
                       <code className="text-[10px] block mt-0.5 bg-[#141a29] p-1.5 rounded border border-[#232d48]">
-                        CBM Total Risk = Fault Risk + (20% × Compliance Risk)
+                        Overall CBM Score = Condition Score + (20% × Compliance Deduction)
                       </code>
                       <span className="text-[10px] text-text-muted mt-0.5 block">Scale: 1.0 to 15.0 pts (Critical: ≥12, High: 8-11.9, Med: 4-7.9, Low: &lt;4)</span>
                     </div>
@@ -2272,17 +2418,17 @@ export default function MainPage() {
                     <div className="border-t border-[#1e2538] pt-1.5">
                       <span className="font-semibold text-accent-blue block text-[11px]">Weighting Rationale:</span>
                       <p className="text-[10px] text-[#94a3b8] leading-tight">
-                        Condition is prioritized as primary risk (Fault Risk up to 12). Operational compliance delay acts as a 20% modifier (up to 3.0 pts).
+                        Condition is prioritized as primary factor (up to 12 pts, including Tier 1, Tier 2 & Tier 3). Collection compliance delay acts as a 20% modifier (up to 3.0 pts).
                       </p>
                     </div>
 
                     <div className="border-t border-[#1e2538] pt-1.5">
-                      <span className="font-semibold text-accent-blue block text-[11px]">Fleet Total Health Deduction (100%):</span>
+                      <span className="font-semibold text-accent-blue block text-[11px]">Fleet Overall Score Deduction (100%):</span>
                       <p className="text-[10px] text-[#94a3b8] leading-tight">
-                        Max fleet potential is <code>N × 15.0 pts</code>. Deductions combine active fault penalties plus 20% of overdue compliance penalties.
+                        Max fleet potential is <code>N × 15.0 pts</code>. Deductions combine Condition deductions (Tier 1, Tier 2 & Tier 3) plus 20% of overdue compliance deductions.
                       </p>
                       <code className="text-[10px] block mt-1 bg-[#141a29] p-1.5 rounded border border-[#232d48]">
-                        Total Health % = [(Max Points - Total Deductions) / Max Points] × 100%
+                        Overall CBM Score % = [(Max Points - Total Deductions) / Max Points] × 100%
                       </code>
                     </div>
                   </div>
@@ -2290,17 +2436,17 @@ export default function MainPage() {
               />
             </div>
 
-            {/* Row 2: Full-Width Trends with Tab Selector (Overall Health | Compliance Risk | CBM Total Risk) */}
+            {/* Row 2: Full-Width Trends with Tab Selector (CBM Condition Score | PM Compliance Score | Overall CBM Score) */}
             <div className="w-full">
               <DashboardCard
                 title={
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="text-sm font-semibold text-text-primary">
                       {selectedTrendTab === 'health'
-                        ? 'Overall Health Trend'
+                        ? 'CBM Condition Score Trend'
                         : selectedTrendTab === 'compliance'
-                        ? 'Compliance Risk Trend'
-                        : 'CBM Total Risk Trend'}
+                        ? 'PM Compliance Score Trend'
+                        : 'Overall CBM Score Trend'}
                     </span>
                     {/* Discrete SLB Standard Blue Segmented Tabs */}
                     <div className="flex items-center bg-[#070b14] p-0.5 rounded-lg border border-[#1e293b]">
@@ -2313,7 +2459,7 @@ export default function MainPage() {
                             : 'text-text-muted hover:text-text-primary'
                         }`}
                       >
-                        Overall Health
+                        CBM Condition Score
                       </button>
                       <button
                         type="button"
@@ -2324,7 +2470,7 @@ export default function MainPage() {
                             : 'text-text-muted hover:text-text-primary'
                         }`}
                       >
-                        Compliance Risk
+                        PM Compliance Score
                       </button>
                       <button
                         type="button"
@@ -2335,7 +2481,7 @@ export default function MainPage() {
                             : 'text-text-muted hover:text-text-primary'
                         }`}
                       >
-                        CBM Total Risk
+                        Overall CBM Score
                       </button>
                     </div>
                   </div>
@@ -2430,9 +2576,9 @@ export default function MainPage() {
 
             {/* Row 3: Secondary Donut Charts (Collection Compliance & Failure Mechanisms) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Chart 1: Collection Compliance & Non-Collection Reasons */}
+              {/* Chart 1: Collection Compliance */}
               <DashboardCard
-                title="Collection Compliance & Non-Collection Reasons"
+                title="Collection Compliance"
                 timeRange={currentMonthConfig?.label || 'Current Month'}
                 onMaximize={() => setMaximizedChart('kpi-collection-compliance')}
                 infoTitle="Collection Compliance Methodology"
@@ -2534,14 +2680,34 @@ export default function MainPage() {
               </button>
             </div>
 
-            {/* Subtitle / context description */}
-            <div className="py-3 text-xs text-[#94a3b8] flex flex-wrap items-center justify-between gap-2 border-b border-[#1a263d]/40">
+            {/* Subtitle / context description + Technology Selector */}
+            <div className="py-3 text-xs text-[#94a3b8] flex flex-wrap items-center justify-between gap-3 border-b border-[#1a263d]/40">
               <span>
-                Confirm update of <strong className="text-white">{selectedBulkEquipments.length}</strong> equipment(s) to the current date maintaining <span className="text-[#10b981] font-semibold">Good - Tier 4</span>.
+                Confirm update of <strong className="text-white">{selectedBulkEquipments.length}</strong> equipment(s) to the current date maintaining <span className="text-[#10b981] font-semibold">Good - Tier 4</span> for <strong className="text-white">{bulkUpdateTechnology}</strong>.
               </span>
-              <span className="text-[11px] text-[#64748b]">
-                Good - Tier 4 Overdue Surveillance
-              </span>
+
+              <div className="flex items-center gap-2.5">
+                <label className="text-[11px] font-medium text-[#8a94a6]">
+                  Technology
+                </label>
+                <select
+                  aria-label="Bulk Update Technology"
+                  value={bulkUpdateTechnology}
+                  onChange={(e) =>
+                    setBulkUpdateTechnology(
+                      e.target.value as 'Vibration' | 'Lub Oil'
+                    )
+                  }
+                  className="bg-[#0b101d] border border-[#2d3a58] hover:border-[#3b82f6] focus:border-[#38bdf8] text-[#f8fafc] text-xs font-medium rounded-lg px-3 py-1.5 outline-none transition-colors cursor-pointer min-w-[140px]"
+                >
+                  <option value="Vibration" className="bg-[#0b101d] text-[#f8fafc]">
+                    Vibration
+                  </option>
+                  <option value="Lub Oil" className="bg-[#0b101d] text-[#f8fafc]">
+                    Lub Oil
+                  </option>
+                </select>
+              </div>
             </div>
 
             {/* Full-Width Table of Selected Equipments */}
@@ -3025,117 +3191,223 @@ export default function MainPage() {
                 <div className="flex-1 overflow-y-auto p-6">
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 
-                {/* LEFT CARD: Details (~42% on desktop) */}
-                <div className="lg:col-span-5 bg-[#0c101d] border border-[#202742] rounded-xl p-5 shadow-lg">
-                  {/* Card Header: Details & Info icon */}
-                  <div className="flex items-center justify-between pb-3 border-b border-[#202742]/80 mb-1 select-none">
-                    <h4 className="text-sm font-semibold text-text-primary tracking-wide">
-                      Details
-                    </h4>
-                    <span title="Report Equipment Details">
-                      <Info size={15} className="text-text-muted hover:text-accent-blue transition-colors cursor-pointer" />
-                    </span>
-                  </div>
+                {/* LEFT COLUMN: Details Card + Recommendation Effectiveness Classification (~42% on desktop) */}
+                <div className="lg:col-span-5 flex flex-col gap-5">
+                  <div className="bg-[#0c101d] border border-[#202742] rounded-xl p-5 shadow-lg">
+                    {/* Card Header: Details & Info icon */}
+                    <div className="flex items-center justify-between pb-3 border-b border-[#202742]/80 mb-1 select-none">
+                      <h4 className="text-sm font-semibold text-text-primary tracking-wide">
+                        Details
+                      </h4>
+                      <span title="Report Equipment Details">
+                        <Info size={15} className="text-text-muted hover:text-accent-blue transition-colors cursor-pointer" />
+                      </span>
+                    </div>
 
-                  {/* Rows List */}
-                  <div className="space-y-0 text-xs">
-                    {/* Status */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-center">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Status:</span>
-                      <div className="col-span-7 flex items-center justify-end gap-2">
-                        {(() => {
-                          const reportCondition = selectedReport.technology === 'Lube Oil Analysis'
-                            ? (selectedReport.lubeOilStatus || selectedReport.overallCondition)
-                            : selectedReport.technology === 'Thermography Analysis'
-                            ? (selectedReport.thermographyStatus || selectedReport.overallCondition)
-                            : (selectedReport.vibrationStatus || selectedReport.overallCondition);
-                          const cbmTierBadge = getTierBadgeStyle(reportCondition);
-                          return (
-                            <span className={`inline-block px-2.5 py-0.5 rounded text-[11px] font-bold tracking-wide ${cbmTierBadge.bgClass} ${cbmTierBadge.textClass}`}>
-                              {cbmTierBadge.text}
-                            </span>
-                          );
-                        })()}
-                        {(() => {
-                          const linkedWo = selectedReport.woNumber ? workOrders.find(w => w.reference === selectedReport.woNumber) : undefined;
-                          const resolved = resolveCbmCaseStatus(selectedReport.overallCondition || '', linkedWo?.status, selectedReport.effectiveness);
-                          return getCaseStatusBadge(resolved.cbmCaseStatus);
-                        })()}
+                    {/* Rows List */}
+                    <div className="space-y-0 text-xs">
+                      {/* Status (Condition Tier) */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-center">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">Status:</span>
+                        <div className="col-span-7 flex items-center justify-end">
+                          {(() => {
+                            const reportCondition = selectedReport.technology === 'Lube Oil Analysis'
+                              ? (selectedReport.lubeOilStatus || selectedReport.overallCondition)
+                              : selectedReport.technology === 'Thermography Analysis'
+                              ? (selectedReport.thermographyStatus || selectedReport.overallCondition)
+                              : (selectedReport.vibrationStatus || selectedReport.overallCondition);
+                            const cbmTierBadge = getTierBadgeStyle(reportCondition);
+                            return (
+                              <span className={`inline-block px-2.5 py-0.5 rounded text-[11px] font-bold tracking-wide whitespace-nowrap ${cbmTierBadge.bgClass} ${cbmTierBadge.textClass}`}>
+                                {cbmTierBadge.text}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                      </div>
+
+                      {/* CBM Case Status (Dedicated row) */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-center">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">CBM Case Status:</span>
+                        <div className="col-span-7 flex items-center justify-end">
+                          {(() => {
+                            const linkedWo = selectedReport.woNumber ? workOrders.find(w => w.reference === selectedReport.woNumber) : undefined;
+                            const resolved = resolveCbmCaseStatus(selectedReport.overallCondition || '', linkedWo?.status, selectedReport.effectiveness);
+                            return getCaseStatusBadge(resolved.cbmCaseStatus);
+                          })()}
+                        </div>
+                      </div>
+
+                      {/* FPSO */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">FPSO:</span>
+                        <span className="col-span-7 font-semibold text-text-primary text-right">
+                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.fpso ? equipments.find(e => e.tag === selectedReport.equipmentTag)?.fpso.replace(/^FPSO\s+/i, '').trim() : (selectedReport.facility?.replace(/^FPSO\s+/i, '').trim() || '-')}
+                        </span>
+                      </div>
+
+                      {/* System */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">System:</span>
+                        <span className="col-span-7 text-text-primary text-right">
+                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.system || selectedReport.system || 'Oil & Process'}
+                        </span>
+                      </div>
+
+                      {/* Equipment Tag */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">Equipment Tag</span>
+                        <span className="col-span-7 font-bold text-[#fbbf24] font-mono break-all text-right">
+                          {selectedReport.equipmentTag}
+                        </span>
+                      </div>
+
+                      {/* Name */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">Name</span>
+                        <span className="col-span-7 text-text-primary text-right">
+                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.name || selectedReport.component || selectedReport.machineName}
+                        </span>
+                      </div>
+
+                      {/* Equipment Class */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">Equipment Class</span>
+                        <span className="col-span-7 text-text-primary text-right">
+                          {formatEquipmentClass(equipments.find(e => e.tag === selectedReport.equipmentTag)?.class || selectedReport.equipmentClass || 'PUCE')}
+                        </span>
+                      </div>
+
+                      {/* Criticality */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">Criticality</span>
+                        <span className="col-span-7 text-text-primary text-right">
+                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.criticality || selectedReport.cof || 'Medium'}
+                        </span>
+                      </div>
+
+                      {/* Object Type */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">Object Type</span>
+                        <span className="col-span-7 text-text-primary text-right">
+                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.objectType || 'NCE'}
+                        </span>
+                      </div>
+
+                      {/* Last update */}
+                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">Last update</span>
+                        <span className="col-span-7 text-text-primary font-mono text-[11px] text-right">
+                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.lastUpdate || selectedReport.raisedDate || selectedReport.createdAt?.substring(0, 10)}
+                        </span>
+                      </div>
+
+                      {/* Condition Assessment (Observations) */}
+                      <div className="grid grid-cols-12 py-2.5 items-start">
+                        <span className="col-span-5 text-[#8a94a6] font-medium">Condition Assesment (Observations)</span>
+                        <span className="col-span-7 text-text-primary leading-relaxed text-[11px] text-right">
+                          {selectedReport.conditionAssessment || `Surveillance assessment for ${selectedReport.equipmentTag} evaluated as ${selectedReport.overallCondition || 'Tier 1'} based on Vibration Analysis parameters.`}
+                        </span>
                       </div>
                     </div>
-
-                    {/* FPSO */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">FPSO:</span>
-                      <span className="col-span-7 font-semibold text-text-primary text-right">
-                        {equipments.find(e => e.tag === selectedReport.equipmentTag)?.fpso ? equipments.find(e => e.tag === selectedReport.equipmentTag)?.fpso.replace(/^FPSO\s+/i, '').trim() : (selectedReport.facility?.replace(/^FPSO\s+/i, '').trim() || '-')}
-                      </span>
-                    </div>
-
-                    {/* System */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">System:</span>
-                      <span className="col-span-7 text-text-primary text-right">
-                        {equipments.find(e => e.tag === selectedReport.equipmentTag)?.system || selectedReport.system || 'Oil & Process'}
-                      </span>
-                    </div>
-
-                    {/* Equipment Tag */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Equipment Tag</span>
-                      <span className="col-span-7 font-bold text-[#fbbf24] font-mono break-all text-right">
-                        {selectedReport.equipmentTag}
-                      </span>
-                    </div>
-
-                    {/* Name */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Name</span>
-                      <span className="col-span-7 text-text-primary text-right">
-                        {equipments.find(e => e.tag === selectedReport.equipmentTag)?.name || selectedReport.component || selectedReport.machineName}
-                      </span>
-                    </div>
-
-                    {/* Equipment Class */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Equipment Class</span>
-                      <span className="col-span-7 text-text-primary text-right">
-                        {formatEquipmentClass(equipments.find(e => e.tag === selectedReport.equipmentTag)?.class || selectedReport.equipmentClass || 'PUCE')}
-                      </span>
-                    </div>
-
-                    {/* Criticality */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Criticality</span>
-                      <span className="col-span-7 text-text-primary text-right">
-                        {equipments.find(e => e.tag === selectedReport.equipmentTag)?.criticality || selectedReport.cof || 'Medium'}
-                      </span>
-                    </div>
-
-                    {/* Object Type */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Object Type</span>
-                      <span className="col-span-7 text-text-primary text-right">
-                        {equipments.find(e => e.tag === selectedReport.equipmentTag)?.objectType || 'NCE'}
-                      </span>
-                    </div>
-
-                    {/* Last update */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Last update</span>
-                      <span className="col-span-7 text-text-primary font-mono text-[11px] text-right">
-                        {equipments.find(e => e.tag === selectedReport.equipmentTag)?.lastUpdate || selectedReport.raisedDate || selectedReport.createdAt?.substring(0, 10)}
-                      </span>
-                    </div>
-
-                    {/* Condition Assessment (Observations) */}
-                    <div className="grid grid-cols-12 py-2.5 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Condition Assesment (Observations)</span>
-                      <span className="col-span-7 text-text-primary leading-relaxed text-[11px] text-right">
-                        {selectedReport.conditionAssessment || `Surveillance assessment for ${selectedReport.equipmentTag} evaluated as ${selectedReport.overallCondition || 'Tier 1'} based on Vibration Analysis parameters.`}
-                      </span>
-                    </div>
                   </div>
+
+                  {/* Recommendation Effectiveness Classification (ISO 6.4.6.1) positioned below Details */}
+                  {(() => {
+                    const linkedWo = selectedReport.woNumber ? workOrders.find(w => w.reference === selectedReport.woNumber) : undefined;
+                    const resolved = resolveCbmCaseStatus(selectedReport.overallCondition || '', linkedWo?.status, selectedReport.effectiveness);
+                    const currentCaseStatus = resolved.cbmCaseStatus;
+                    const isGood = selectedReport.overallCondition?.includes('Good') || selectedReport.overallCondition?.includes('Tier 3') || selectedReport.overallCondition?.includes('Tier 4');
+                    const isAwaitingFeedback = currentCaseStatus === 'Awaiting Feedback';
+                    const isClosed = currentCaseStatus === 'Closed';
+                    const isCancelled = currentCaseStatus === 'Cancelled';
+                    const isAwaitingAction = currentCaseStatus === 'Awaiting Action';
+
+                    const isSelectEnabled = !isGood && !isCancelled && (isAwaitingFeedback || isClosed);
+
+                    let helperMsg = '';
+                    if (isGood) {
+                      helperMsg = 'N/A: Not applicable (routine baseline surveillance with no corrective action required).';
+                    } else if (isCancelled) {
+                      helperMsg = 'Case Cancelled: Work Order was cancelled, no effectiveness evaluation required.';
+                    } else if (!selectedReport.woNumber || selectedReport.woNumber === 'N/A') {
+                      helperMsg = 'Awaiting Action: No Work Order linked. Select an assigned Work Order on the right. Effectiveness selection will be enabled once the Work Order is Completed.';
+                    } else if (isAwaitingAction) {
+                      helperMsg = `Awaiting Action: Work Order ${selectedReport.woNumber} is currently ${linkedWo?.status || 'Open'}. Effectiveness selection will be enabled once the Work Order is Completed.`;
+                    } else if (isAwaitingFeedback) {
+                      helperMsg = `Awaiting Feedback: Work Order ${selectedReport.woNumber} has been Completed! Please assign the Recommendation Effectiveness below to finalize and Close this CBM case.`;
+                    } else {
+                      helperMsg = EFFECTIVENESS_DESCRIPTIONS[selectedReport.effectiveness || 'Not Yet Assessable'] || EFFECTIVENESS_DESCRIPTIONS['Not Yet Assessable'];
+                    }
+
+                    const currentVal = isGood 
+                      ? 'N/A' 
+                      : (selectedReport.effectiveness || 'Pending Assessment');
+
+                    return (
+                      <div className="bg-[#0c101d] border border-[#202742] rounded-xl p-4 shadow-lg space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-text-primary uppercase tracking-wider">
+                            <CheckCircle2 size={13} className="text-[#10b981] shrink-0" />
+                            <span>Recommendation Effectiveness Classification (ISO 6.4.6.1)</span>
+                          </div>
+                          {isSavingEffectiveness && (
+                            <span className="text-[9px] text-[#60a5fa] font-semibold animate-pulse lowercase">
+                              saving...
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <label className="text-[#8a94a6] font-medium text-xs flex items-center gap-1.5">
+                            Effectiveness Status:
+                            {!isSelectEnabled && (
+                              <span className="text-[10px] text-text-muted lowercase">
+                                (locked)
+                              </span>
+                            )}
+                          </label>
+                          <div className="relative min-w-[220px]">
+                            <select
+                              disabled={!isSelectEnabled}
+                              value={currentVal}
+                              onChange={(e) => handleEffectivenessChange(e.target.value)}
+                              className={`w-full bg-[#0b0f19] border rounded px-3 py-1.5 text-xs appearance-none pr-8 transition-colors font-semibold ${
+                                isSelectEnabled
+                                  ? 'border-[#3b82f6] text-[#f1f5f9] cursor-pointer hover:border-[#60a5fa]'
+                                  : 'border-[#232a42] text-[#64748b] cursor-not-allowed opacity-80'
+                              }`}
+                            >
+                              {isGood ? (
+                                <option value="N/A" className="bg-[#0c101d] text-[#f1f5f9]">N/A</option>
+                              ) : (
+                                <>
+                                  <option value="Pending Assessment" disabled className="bg-[#0c101d] text-[#94a3b8]">
+                                    Pending Assessment (Select to Close)
+                                  </option>
+                                  <option value="Effective" className="bg-[#0c101d] text-[#f1f5f9]">Effective</option>
+                                  <option value="Partially Effective" className="bg-[#0c101d] text-[#f1f5f9]">Partially Effective</option>
+                                  <option value="Ineffective" className="bg-[#0c101d] text-[#f1f5f9]">Ineffective</option>
+                                  <option value="Not Yet Assessable" className="bg-[#0c101d] text-[#f1f5f9]">Not Yet Assessable</option>
+                                </>
+                              )}
+                            </select>
+                            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2.5 text-[#8a94a6]">
+                              <ChevronDown size={14} />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className={`text-[11px] italic border rounded p-2.5 leading-relaxed ${
+                          isAwaitingFeedback
+                            ? 'bg-[#0284c7]/10 border-[#0284c7]/30 text-[#38bdf8]'
+                            : 'bg-[#0b0f19]/80 border-[#1e2538] text-[#94a3b8]'
+                        }`}>
+                          {helperMsg}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* RIGHT CARD: Supporting Images / Analytical Evidence (~58% on desktop) */}
@@ -3294,122 +3566,22 @@ export default function MainPage() {
                     </div>
                   </div>
 
-                  {/* Recommendation Effectiveness Classification (ISO 6.4.6.1) & Action Buttons */}
-                  <div className="border-t border-[#202742] pt-4 space-y-4">
-                    {(() => {
-                      const linkedWo = selectedReport.woNumber ? workOrders.find(w => w.reference === selectedReport.woNumber) : undefined;
-                      const resolved = resolveCbmCaseStatus(selectedReport.overallCondition || '', linkedWo?.status, selectedReport.effectiveness);
-                      const currentCaseStatus = resolved.cbmCaseStatus;
-                      const isGood = selectedReport.overallCondition?.includes('Good') || selectedReport.overallCondition?.includes('Tier 3') || selectedReport.overallCondition?.includes('Tier 4');
-                      const isAwaitingFeedback = currentCaseStatus === 'Awaiting Feedback';
-                      const isClosed = currentCaseStatus === 'Closed';
-                      const isCancelled = currentCaseStatus === 'Cancelled';
-                      const isAwaitingAction = currentCaseStatus === 'Awaiting Action';
-
-                      // Only enabled when Awaiting Feedback or Closed (and not Good Tier 3/4 or Cancelled)
-                      const isSelectEnabled = !isGood && !isCancelled && (isAwaitingFeedback || isClosed);
-
-                      let helperMsg = '';
-                      if (isGood) {
-                        helperMsg = 'N/A: Not applicable (routine baseline surveillance with no corrective action required).';
-                      } else if (isCancelled) {
-                        helperMsg = 'Case Cancelled: Work Order was cancelled, no effectiveness evaluation required.';
-                      } else if (!selectedReport.woNumber || selectedReport.woNumber === 'N/A') {
-                        helperMsg = 'Awaiting Action: No Work Order linked. Select an assigned Work Order above. Effectiveness selection will be enabled once the Work Order is Completed.';
-                      } else if (isAwaitingAction) {
-                        helperMsg = `Awaiting Action: Work Order ${selectedReport.woNumber} is currently ${linkedWo?.status || 'Open'}. Effectiveness selection will be enabled once the Work Order is Completed.`;
-                      } else if (isAwaitingFeedback) {
-                        helperMsg = `Awaiting Feedback: Work Order ${selectedReport.woNumber} has been Completed! Please assign the Recommendation Effectiveness below to finalize and Close this CBM case.`;
-                      } else {
-                        helperMsg = EFFECTIVENESS_DESCRIPTIONS[selectedReport.effectiveness || 'Not Yet Assessable'] || EFFECTIVENESS_DESCRIPTIONS['Not Yet Assessable'];
-                      }
-
-                      const currentVal = isGood 
-                        ? 'N/A' 
-                        : (selectedReport.effectiveness || 'Pending Assessment');
-
-                      return (
-                        <div className="bg-[#101422]/60 border border-[#202742] rounded-lg p-3.5 space-y-2.5">
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-1.5 text-xs font-bold text-text-primary uppercase tracking-wider">
-                              <CheckCircle2 size={13} className="text-[#10b981]" />
-                              Recommendation Effectiveness Classification (ISO 6.4.6.1)
-                            </div>
-                            {isSavingEffectiveness && (
-                              <span className="text-[9px] text-[#60a5fa] font-semibold animate-pulse lowercase">
-                                saving...
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <label className="text-[#8a94a6] font-medium text-xs flex items-center gap-1.5">
-                              Effectiveness Status:
-                              {!isSelectEnabled && (
-                                <span className="text-[10px] text-text-muted lowercase">
-                                  (locked)
-                                </span>
-                              )}
-                            </label>
-                            <div className="relative min-w-[220px]">
-                              <select
-                                disabled={!isSelectEnabled}
-                                value={currentVal}
-                                onChange={(e) => handleEffectivenessChange(e.target.value)}
-                                className={`w-full bg-[#0c101d] border rounded px-3 py-1.5 text-xs appearance-none pr-8 transition-colors font-semibold ${
-                                  isSelectEnabled
-                                    ? 'border-[#3b82f6] text-[#f1f5f9] cursor-pointer hover:border-[#60a5fa]'
-                                    : 'border-[#232a42] text-[#64748b] cursor-not-allowed opacity-80'
-                                }`}
-                              >
-                                {isGood ? (
-                                  <option value="N/A" className="bg-[#0c101d] text-[#f1f5f9]">N/A</option>
-                                ) : (
-                                  <>
-                                    <option value="Pending Assessment" disabled className="bg-[#0c101d] text-[#94a3b8]">
-                                      Pending Assessment (Select to Close)
-                                    </option>
-                                    <option value="Effective" className="bg-[#0c101d] text-[#f1f5f9]">Effective</option>
-                                    <option value="Partially Effective" className="bg-[#0c101d] text-[#f1f5f9]">Partially Effective</option>
-                                    <option value="Ineffective" className="bg-[#0c101d] text-[#f1f5f9]">Ineffective</option>
-                                    <option value="Not Yet Assessable" className="bg-[#0c101d] text-[#f1f5f9]">Not Yet Assessable</option>
-                                  </>
-                                )}
-                              </select>
-                              <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2.5 text-[#8a94a6]">
-                                <ChevronDown size={14} />
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className={`text-[11px] italic border rounded p-2.5 leading-relaxed ${
-                            isAwaitingFeedback
-                              ? 'bg-[#0284c7]/10 border-[#0284c7]/30 text-[#38bdf8]'
-                              : 'bg-[#0c101d]/80 border-[#1e2538] text-[#94a3b8]'
-                          }`}>
-                            {helperMsg}
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Bottom Action Buttons (only Work Order shortcut if linked; Tasks access is via the Tasks (N) band below) */}
-                    {selectedReport.woNumber && selectedReport.woNumber !== 'N/A' && (
-                      <div className="flex justify-end gap-3 select-none">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReportDetailsOpen(false);
-                            navigateToWorkOrder(selectedReport.woNumber!);
-                          }}
-                          className="flex items-center gap-2 bg-[#60a5fa] hover:bg-[#3b82f6] text-[#090d16] font-semibold px-4 py-2 rounded-full text-xs transition-colors cursor-pointer shadow active:scale-95"
-                        >
-                          <FileText size={14} />
-                          Work Order ({selectedReport.woNumber})
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  {/* Bottom Action Buttons (Work Order shortcut if linked) */}
+                  {selectedReport.woNumber && selectedReport.woNumber !== 'N/A' && (
+                    <div className="border-t border-[#202742] pt-4 flex justify-end gap-3 select-none">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReportDetailsOpen(false);
+                          navigateToWorkOrder(selectedReport.woNumber!);
+                        }}
+                        className="flex items-center gap-2 bg-[#60a5fa] hover:bg-[#3b82f6] text-[#090d16] font-semibold px-4 py-2 rounded-full text-xs transition-colors cursor-pointer shadow active:scale-95"
+                      >
+                        <FileText size={14} />
+                        Work Order ({selectedReport.woNumber})
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                   </div>
@@ -3515,17 +3687,17 @@ export default function MainPage() {
               {maximizedChart === 'days-due' && 'Days Left to Due (Maximized View)'}
               {maximizedChart === 'equip-condition' && 'Equipment by CBM Condition (Maximized View)'}
               {maximizedChart === 'cbm-criticality' && 'CBM Condition by Equipment Criticality (Maximized View)'}
-              {maximizedChart === 'kpi-health' && (kpiFpsoLabel === 'All FPSOs' ? 'Overall Fleet Health (Maximized View)' : `${kpiFpsoLabel} Health (Maximized View)`)}
-              {maximizedChart === 'kpi-compliance' && 'Compliance Risk - FAR Overdue PM (Maximized View)'}
-              {maximizedChart === 'kpi-total-risk' && 'CBMnet Total Risk (Maximized View)'}
-              {maximizedChart === 'kpi-collection-compliance' && 'Collection Compliance & Non-Collection Reasons (Maximized View)'}
+              {maximizedChart === 'kpi-health' && (kpiFpsoLabel === 'All FPSOs' ? 'CBM Condition Score (Maximized View)' : `${kpiFpsoLabel} CBM Condition Score (Maximized View)`)}
+              {maximizedChart === 'kpi-compliance' && 'PM Compliance Score (Maximized View)'}
+              {maximizedChart === 'kpi-total-risk' && 'Overall CBM Score (Maximized View)'}
+              {maximizedChart === 'kpi-collection-compliance' && 'Collection Compliance (Maximized View)'}
               {maximizedChart === 'kpi-failure-mechanisms' && 'Failure Mechanisms (Maximized View)'}
               {maximizedChart === 'kpi-trend' && (
                 selectedTrendTab === 'health'
-                  ? 'Overall Health Trend (Maximized View)'
+                  ? 'CBM Condition Score Trend (Maximized View)'
                   : selectedTrendTab === 'compliance'
-                  ? 'Compliance Risk Trend (Maximized View)'
-                  : 'CBM Total Risk Trend (Maximized View)'
+                  ? 'PM Compliance Score Trend (Maximized View)'
+                  : 'Overall CBM Score Trend (Maximized View)'
               )}
             </h2>
             <div className="h-[360px] flex items-center justify-center">

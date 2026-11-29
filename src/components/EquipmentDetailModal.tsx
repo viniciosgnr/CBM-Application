@@ -294,11 +294,11 @@ export default function EquipmentDetailModal({
 
     const savedReason =
       defaultTech === 'Vibration'
-        ? equipment.vibrationNonCollectionReason ||
-          equipment.nonCollectionReason ||
+        ? (equipment.vibrationNonCollectionDate &&
+            equipment.vibrationNonCollectionReason) ||
           'Not collected'
-        : equipment.lubeOilNonCollectionReason ||
-          equipment.nonCollectionReason ||
+        : (equipment.lubeOilNonCollectionDate &&
+            equipment.lubeOilNonCollectionReason) ||
           'Not collected';
     setReasonValue(savedReason);
 
@@ -316,11 +316,11 @@ export default function EquipmentDetailModal({
     if (!equipment) return;
     const savedReason =
       newTech === 'Vibration'
-        ? equipment.vibrationNonCollectionReason ||
-          equipment.nonCollectionReason ||
+        ? (equipment.vibrationNonCollectionDate &&
+            equipment.vibrationNonCollectionReason) ||
           'Not collected'
-        : equipment.lubeOilNonCollectionReason ||
-          equipment.nonCollectionReason ||
+        : (equipment.lubeOilNonCollectionDate &&
+            equipment.lubeOilNonCollectionReason) ||
           'Not collected';
     setReasonValue(savedReason);
 
@@ -371,6 +371,15 @@ export default function EquipmentDetailModal({
 
   const vibLastDateStr = vibDate ? vibDate.split(',')[0] : '08/09/2026';
   const oilLastDateStr = oilDate ? oilDate.split(',')[0] : '08/09/2026';
+
+  const formatNonCollectionDate = (dateStr?: string | null) => {
+    if (!dateStr) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      const [y, m, d] = dateStr.split('-');
+      return `${d}/${m}/${y}`;
+    }
+    return dateStr.split(',')[0];
+  };
 
   const overallBadge = formatTierBadge(modalOverallCondition);
   const vibBadge = formatTierBadge(equipment.vibrationStatus);
@@ -485,15 +494,15 @@ export default function EquipmentDetailModal({
               </p>
             </div>
 
-            {/* Preserved CBM Risk Indicators */}
+            {/* CBM Scores */}
             <div className="grid grid-cols-[140px_1fr] items-center gap-2 pt-1 border-t border-[#18233a]/60">
-              <span className="text-[#8a94a6] font-medium">Risk Indicators</span>
+              <span className="text-[#8a94a6] font-medium">CBM Scores</span>
               <div className="flex items-center gap-2">
                 <span
                   className="bg-[#141b2d] border border-[#23314f] text-[10px] font-semibold px-2 py-0.5 rounded"
-                  title={`Fault Risk: ${eqCbmRisk.faultRisk}/12`}
+                  title={`CBM Condition Score: ${eqCbmRisk.faultRisk}/12`}
                 >
-                  <span className="text-[#8a94a6]">Fault: </span>
+                  <span className="text-[#8a94a6]">Condition: </span>
                   <span style={{ color: eqCbmRisk.faultColorHex }} className="font-bold">
                     {eqCbmRisk.faultRisk}/12
                   </span>
@@ -501,7 +510,7 @@ export default function EquipmentDetailModal({
 
                 <span
                   className="bg-[#141b2d] border border-[#23314f] text-[10px] font-semibold px-2 py-0.5 rounded"
-                  title={`Compliance Risk: ${eqCbmRisk.complianceRisk}/15`}
+                  title={`PM Compliance Score: ${eqCbmRisk.complianceRisk}/15`}
                 >
                   <span className="text-[#8a94a6]">Compliance: </span>
                   <span style={{ color: eqCbmRisk.complianceResult.colorHex }} className="font-bold">
@@ -511,9 +520,9 @@ export default function EquipmentDetailModal({
 
                 <span
                   className="bg-[#141b2d] border border-[#23314f] text-[10px] font-semibold px-2 py-0.5 rounded"
-                  title={`Total CBM Risk: ${eqCbmRisk.totalRisk}/15`}
+                  title={`Overall CBM Score: ${eqCbmRisk.totalRisk}/15`}
                 >
-                  <span className="text-[#8a94a6]">Total: </span>
+                  <span className="text-[#8a94a6]">Overall: </span>
                   <span style={{ color: eqCbmRisk.totalColorHex }} className="font-bold">
                     {eqCbmRisk.totalRisk}/15
                   </span>
@@ -557,6 +566,28 @@ export default function EquipmentDetailModal({
                   </span>
                 </div>
               </div>
+
+              {equipment.vibrationNonCollectionReason &&
+                equipment.vibrationNonCollectionDate && (
+                  <div className="mt-1.5 pt-2 border-t border-[#1c253b]/80 flex items-center justify-between gap-2 text-[11px] animate-fadeIn">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[#8a94a6] shrink-0">
+                        Non-collection:
+                      </span>
+                      <span
+                        className="text-[#fbbf24] font-semibold truncate"
+                        title={equipment.vibrationNonCollectionReason}
+                      >
+                        {equipment.vibrationNonCollectionReason}
+                      </span>
+                    </div>
+                    <span className="text-[#94a3b8] font-mono text-[10px] shrink-0">
+                      {formatNonCollectionDate(
+                        equipment.vibrationNonCollectionDate
+                      )}
+                    </span>
+                  </div>
+                )}
             </div>
 
             {/* Lube Oil Analysis Column */}
@@ -592,6 +623,28 @@ export default function EquipmentDetailModal({
                   </span>
                 </div>
               </div>
+
+              {equipment.lubeOilNonCollectionReason &&
+                equipment.lubeOilNonCollectionDate && (
+                  <div className="mt-1.5 pt-2 border-t border-[#1c253b]/80 flex items-center justify-between gap-2 text-[11px] animate-fadeIn">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[#8a94a6] shrink-0">
+                        Non-collection:
+                      </span>
+                      <span
+                        className="text-[#fbbf24] font-semibold truncate"
+                        title={equipment.lubeOilNonCollectionReason}
+                      >
+                        {equipment.lubeOilNonCollectionReason}
+                      </span>
+                    </div>
+                    <span className="text-[#94a3b8] font-mono text-[10px] shrink-0">
+                      {formatNonCollectionDate(
+                        equipment.lubeOilNonCollectionDate
+                      )}
+                    </span>
+                  </div>
+                )}
             </div>
           </div>
 

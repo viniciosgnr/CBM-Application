@@ -164,7 +164,8 @@ export default function MonthlyCbmReportTable({
         lubeOilStatus: selectedTechnology === 'Lub Oil' ? cond : eq.lubeOilStatus,
         condition: cond,
       },
-      selectedTechnology
+      selectedTechnology,
+      selectedMonth
     );
 
     if (activeReason && activeReason.trim() !== '') {
@@ -368,10 +369,10 @@ export default function MonthlyCbmReportTable({
                 </div>
               </th>
 
-              {/* CBM TOTAL RISK */}
+              {/* OVERALL CBM SCORE */}
               <th className="px-4 py-3 text-[10px] font-bold uppercase tracking-wider text-text-primary whitespace-nowrap relative">
                 <div className="flex items-center justify-between gap-1 select-none">
-                  <span className="truncate">CBM Total Risk</span>
+                  <span className="truncate">Overall CBM Score</span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1.5 w-full relative">
                   <div className="flex items-center justify-between gap-1.5 w-full bg-transparent border-b border-border-panel/40 py-1 text-text-muted">
@@ -481,11 +482,11 @@ export default function MonthlyCbmReportTable({
                       {statusBadgeNode}
                     </td>
 
-                    {/* 5. CBM Total Risk (Colored dot + white numeric text "X.X / 15") */}
+                    {/* 5. Overall CBM Score (Colored dot + white numeric text "X.X / 15") */}
                     <td className="px-4 py-2.5 text-[11px] font-normal whitespace-nowrap">
                       <span
                         className="inline-flex items-center gap-1.5 font-medium text-[11px]"
-                        title={`CBM Total Risk (${selectedTechnology}): ${row.totalRisk} / 15 (${row.totalCategory})`}
+                        title={`Overall CBM Score (${selectedTechnology}): ${row.totalRisk} / 15 (${row.totalCategory})`}
                       >
                         <span
                           className="w-1.5 h-1.5 rounded-full shrink-0"

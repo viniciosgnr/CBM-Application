@@ -82,6 +82,7 @@ export interface OverallHealthResult {
   healthPercentage: number;
   tier1Count: number;
   tier2Count: number;
+  tier3Count: number;
   goodCount: number;
 }
 
@@ -99,6 +100,7 @@ export function calculateOverallHealth(
   let deductedPoints = 0;
   let tier1Count = 0;
   let tier2Count = 0;
+  let tier3Count = 0;
   let goodCount = 0;
 
   for (const eq of equipments) {
@@ -120,6 +122,10 @@ export function calculateOverallHealth(
       const riskScore = calculateRiskScore(resolvedCondition, eq.criticality || 'Medium');
       deductedPoints += riskScore;
       tier2Count++;
+    } else if (resolvedCondition.includes('Tier 3')) {
+      const riskScore = calculateRiskScore(resolvedCondition, eq.criticality || 'Medium');
+      deductedPoints += riskScore;
+      tier3Count++;
     } else {
       goodCount++;
     }
@@ -136,6 +142,7 @@ export function calculateOverallHealth(
     healthPercentage: Number(healthPercentage.toFixed(1)),
     tier1Count,
     tier2Count,
+    tier3Count,
     goodCount,
   };
 }
@@ -528,11 +535,17 @@ export type EquipmentRiskInput = {
   lastLubeOilUpdate?: string | null;
   vibrationFrequency?: string | null;
   lubeOilFrequency?: string | null;
+  nonCollectionReason?: string | null;
+  vibrationNonCollectionReason?: string | null;
+  lubeOilNonCollectionReason?: string | null;
+  vibrationNonCollectionDate?: string | null;
+  lubeOilNonCollectionDate?: string | null;
 };
 
 export function calculateEquipmentCbmRisk(
   eq: EquipmentRiskInput,
-  technology: 'Vibration' | 'Lub Oil' | 'Both' = 'Both'
+  technology: 'Vibration' | 'Lub Oil' | 'Both' = 'Both',
+  selectedMonth?: string
 ): EquipmentCbmRiskResult {
   const worstCondition = technology === 'Vibration'
     ? formatSurveillanceTier(eq.vibrationStatus || eq.condition || 'Good - Tier 4')
@@ -557,10 +570,33 @@ export function calculateEquipmentCbmRisk(
   const vibIndexInfo = getPMOverdueIndex(vibOverdue.overduePercent);
   const oilIndexInfo = getPMOverdueIndex(oilOverdue.overduePercent);
 
-  const vibRisk = critWeight * vibIndexInfo.index;
-  const oilRisk = critWeight * oilIndexInfo.index;
+  // Any of the 11 Non-Collection Reasons active for the selected month guarantees the equipment contributes to deductions
+  const hasActiveVibReason = Boolean(
+    eq.vibrationNonCollectionReason &&
+      eq.vibrationNonCollectionReason.trim() !== '' &&
+      (!selectedMonth ||
+        !eq.vibrationNonCollectionDate ||
+        eq.vibrationNonCollectionDate.startsWith(selectedMonth))
+  );
+  const hasActiveOilReason = Boolean(
+    eq.lubeOilNonCollectionReason &&
+      eq.lubeOilNonCollectionReason.trim() !== '' &&
+      (!selectedMonth ||
+        !eq.lubeOilNonCollectionDate ||
+        eq.lubeOilNonCollectionDate.startsWith(selectedMonth))
+  );
 
-  // Selected technology compliance risk (0 to 15)
+  const effectiveVibIndex = hasActiveVibReason
+    ? Math.max(1, vibIndexInfo.index)
+    : vibIndexInfo.index;
+  const effectiveOilIndex = hasActiveOilReason
+    ? Math.max(1, oilIndexInfo.index)
+    : oilIndexInfo.index;
+
+  const vibRisk = critWeight * effectiveVibIndex;
+  const oilRisk = critWeight * effectiveOilIndex;
+
+  // Selected technology compliance score (0 to 15)
   const complianceRisk = technology === 'Vibration'
     ? vibRisk
     : technology === 'Lub Oil'
@@ -569,7 +605,7 @@ export function calculateEquipmentCbmRisk(
 
   const complianceResult = getComplianceRiskInfo(complianceRisk);
 
-  // CBM Total Risk = Fault Risk + 20% * Compliance Risk (Ranges from 1.0 to 15.0)
+  // Overall CBM Score = Condition Score + 20% * Compliance Score (Ranges from 1.0 to 15.0)
   const rawTotalRisk = faultRisk + (0.2 * complianceRisk);
   const totalRisk = Number(rawTotalRisk.toFixed(1));
   const totalCatInfo = getCbmTotalRiskCategory(totalRisk);
@@ -582,8 +618,8 @@ export function calculateEquipmentCbmRisk(
     faultBadgeText: faultCatInfo.badgeText,
     vibOverdue,
     oilOverdue,
-    vibOverdueIndex: vibIndexInfo.index,
-    oilOverdueIndex: oilIndexInfo.index,
+    vibOverdueIndex: effectiveVibIndex,
+    oilOverdueIndex: effectiveOilIndex,
     criticalityWeight: critWeight,
     complianceRisk,
     complianceResult,
@@ -631,7 +667,8 @@ export interface FleetCbmRiskSummary {
 
 export function calculateFleetCbmRiskSummary(
   equipments: Array<EquipmentRiskInput>,
-  technology: 'Vibration' | 'Lub Oil' | 'Both' = 'Both'
+  technology: 'Vibration' | 'Lub Oil' | 'Both' = 'Both',
+  selectedMonth?: string
 ): FleetCbmRiskSummary {
   const total = equipments.length;
   if (total === 0) {
@@ -666,12 +703,12 @@ export function calculateFleetCbmRiskSummary(
   const riskCount = { low: 0, medium: 0, high: 0, critical: 0 };
 
   for (const eq of equipments) {
-    const res = calculateEquipmentCbmRisk(eq, technology);
+    const res = calculateEquipmentCbmRisk(eq, technology, selectedMonth);
     sumFault += res.faultRisk;
     sumComp += res.complianceRisk;
     sumTotal += res.totalRisk;
 
-    // Fault deduction: applies when machine has an active anomaly (Tier 1 or Tier 2)
+    // Condition deduction: applies when machine is Critical (Tier 1), Degraded (Tier 2), or Good - Tier 3
     const resolvedCondition = technology === 'Vibration'
       ? formatSurveillanceTier(eq.vibrationStatus || eq.condition || 'Good - Tier 4')
       : technology === 'Lub Oil'
@@ -681,11 +718,13 @@ export function calculateFleetCbmRiskSummary(
           eq.lubeOilStatus,
           eq.condition || 'Good - Tier 4'
         );
-    const isAnomaly = resolvedCondition.includes('Tier 1') || 
-                      resolvedCondition.includes('Critical') || 
-                      resolvedCondition.includes('Tier 2') || 
-                      resolvedCondition.includes('Degraded');
-    const machineFaultDeduction = isAnomaly ? res.faultRisk : 0;
+    const isDeductibleCondition =
+      resolvedCondition.includes('Tier 1') ||
+      resolvedCondition.includes('Critical') ||
+      resolvedCondition.includes('Tier 2') ||
+      resolvedCondition.includes('Degraded') ||
+      resolvedCondition.includes('Tier 3');
+    const machineFaultDeduction = isDeductibleCondition ? res.faultRisk : 0;
     faultDeducted += machineFaultDeduction;
 
     // Compliance deduction: complianceRisk (0 if on-schedule, 1-15 if overdue)

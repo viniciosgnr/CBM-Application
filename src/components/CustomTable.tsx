@@ -14,6 +14,7 @@ interface Column {
   key: string;
   header: string;
   sortable?: boolean;
+  widthClass?: string;
   render?: (val: string, row: Record<string, string>) => React.ReactNode;
 }
 
@@ -21,6 +22,7 @@ interface CustomTableProps {
   columns: Column[];
   data: Record<string, string>[];
   title: string;
+  fitColumns?: boolean;
   onRowClick?: (row: Record<string, string>) => void;
   timeRange?: string;
   onTimeRangeChange?: (range: string) => void;
@@ -50,6 +52,7 @@ export default function CustomTable({
   columns,
   data,
   title,
+  fitColumns = false,
   onRowClick,
   timeRange,
   onTimeRangeChange,
@@ -314,7 +317,7 @@ export default function CustomTable({
       
       {/* Table Wrapper with dynamic padding to prevent popover clipping */}
       <div className={`overflow-x-auto bg-bg-card relative transition-all ${activeFilterCol ? 'min-h-[320px] pb-36' : ''}`}>
-        <table className="w-full text-left border-collapse">
+        <table className={`w-full text-left border-collapse ${fitColumns ? 'table-fixed' : ''}`}>
           <thead className="relative z-30">
             <tr className="border-b border-border-panel bg-bg-panel/40 select-none">
               {selectable && (
@@ -359,7 +362,12 @@ export default function CustomTable({
                 return (
                   <th
                     key={col.key}
-                    className="px-4 py-3 text-[10px] font-bold uppercase tracking-wider text-text-primary whitespace-nowrap relative"
+                    className={`${
+                      fitColumns ? 'px-2 py-2.5' : 'px-4 py-3'
+                    } text-[10px] font-bold uppercase tracking-wider text-text-primary whitespace-nowrap relative ${
+                      col.widthClass || ''
+                    }`}
+                    title={col.header}
                   >
                     {isSortable ? (
                       <div 
@@ -505,7 +513,11 @@ export default function CustomTable({
                   {columns.map(col => (
                     <td
                       key={col.key}
-                      className="px-4 py-2.5 text-[#a2b4cd] text-[11px] font-normal break-words whitespace-normal"
+                      className={`${
+                        fitColumns ? 'px-2 py-2.5 overflow-hidden' : 'px-4 py-2.5'
+                      } text-[#a2b4cd] text-[11px] font-normal break-words whitespace-normal ${
+                        col.widthClass || ''
+                      }`}
                     >
                       {col.render ? col.render(row[col.key], row) : row[col.key]}
                     </td>

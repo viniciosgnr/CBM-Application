@@ -127,8 +127,18 @@ export async function POST(request: Request) {
 
       if (analysisType === 'Vibration') {
         updatePayload.lastVibrationUpdate = nowStr;
+        updatePayload.vibrationNonCollectionReason = null;
+        updatePayload.vibrationNonCollectionDate = null;
+        if (!eqRecord.lubeOilNonCollectionReason) {
+          updatePayload.nonCollectionReason = null;
+        }
       } else if (analysisType === 'Lube Oil') {
         updatePayload.lastLubeOilUpdate = nowStr;
+        updatePayload.lubeOilNonCollectionReason = null;
+        updatePayload.lubeOilNonCollectionDate = null;
+        if (!eqRecord.vibrationNonCollectionReason) {
+          updatePayload.nonCollectionReason = null;
+        }
       }
 
       // 1. Update equipment active status
