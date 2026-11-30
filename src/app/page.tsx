@@ -3569,54 +3569,14 @@ export default function MainPage() {
                           </span>
                         </div>
 
-                        {/* Focal Point * */}
+                        {/* Criticality (read-only, synchronized from equipment criticality) */}
                         <div className="grid grid-cols-12 items-center">
-                          <span className="col-span-5 text-[#8a94a6]">Focal Point *</span>
-                          <div className="col-span-7 flex items-center gap-2">
-                            {isEditingRecFocalPoint ? (
-                              <div className="flex items-center gap-1.5 w-full">
-                                <input
-                                  type="text"
-                                  value={recFocalPointDraft}
-                                  onChange={(e) => setRecFocalPointDraft(e.target.value)}
-                                  className="bg-[#060911] border border-[#2d3a58] rounded px-2 py-0.5 text-xs text-white w-full focus:border-accent-blue focus:outline-none"
-                                  autoFocus
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (recFocalPointDraft.trim()) {
-                                      handleUpdateEventField(selectedReport.id, {
-                                        cof: recFocalPointDraft.trim(),
-                                      });
-                                    }
-                                    setIsEditingRecFocalPoint(false);
-                                  }}
-                                  className="text-[#22c55e] hover:text-white cursor-pointer"
-                                  title="Save"
-                                >
-                                  <Check size={13} />
-                                </button>
-                              </div>
-                            ) : (
-                              <>
-                                <span className="text-[#f1f5f9]">
-                                  {selectedReport.cof || 'Medium'}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setRecFocalPointDraft(selectedReport.cof || 'Medium');
-                                    setIsEditingRecFocalPoint(true);
-                                  }}
-                                  className="text-[#8a94a6] hover:text-white transition-colors cursor-pointer"
-                                  title="Edit Focal Point"
-                                >
-                                  <Pencil size={12} />
-                                </button>
-                              </>
-                            )}
-                          </div>
+                          <span className="col-span-5 text-[#8a94a6]">Criticality</span>
+                          <span className="col-span-7 text-[#f1f5f9]">
+                            {equipments.find((e) => e.tag === selectedReport.equipmentTag)?.criticality ||
+                              selectedReport.cof ||
+                              'Medium'}
+                          </span>
                         </div>
                       </div>
 
