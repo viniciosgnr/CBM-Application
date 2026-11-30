@@ -3,6 +3,7 @@ import { db } from '@/db';
 import { equipments, equipmentHistory, analysisReports, workOrders } from '@/db/schema';
 import { desc, eq } from 'drizzle-orm';
 import { resolveCbmCaseStatus } from '@/utils/cbmCaseStatus';
+import { formatContractEventId } from '@/utils/cbmEventContract';
 
 function getOverallCondition(vibration: string, lube: string, thermography: string = 'Good'): string {
   const statuses = [vibration, lube, thermography];
@@ -205,13 +206,32 @@ export async function POST(request: Request) {
           failureModeDescription: failureModeDescription || null,
           failureMechanismSubdivision: failureMechanismSubdivision || null,
           effectiveness: caseStatusInfo.effectiveness,
-          cbmCaseStatus: caseStatusInfo.cbmCaseStatus,
+          cbmCaseStatus: 'Validated',
           createdAt: nowIso,
         })
         .returning()
         .get();
 
-      return inserted;
+      // CBM Data Contract Rule:
+      // Event ID format: FPSOYY-VA# (Vibration Analysis) or FPSOYY-LA# (Lube Oil Analysis)
+      // Keeping the link: CBM stores the Event ID on its recommendation (cmmsNumber).
+      const generatedEventId = formatContractEventId({
+        id: inserted.id,
+        facility: inserted.facility,
+        technology: inserted.technology,
+        raisedDate: inserted.raisedDate,
+        createdAt: inserted.createdAt,
+        cmmsNumber,
+      });
+
+      const updatedWithEventId = tx
+        .update(analysisReports)
+        .set({ cmmsNumber: generatedEventId })
+        .where(eq(analysisReports.id, inserted.id))
+        .returning()
+        .get();
+
+      return updatedWithEventId;
     });
 
     return NextResponse.json(result);

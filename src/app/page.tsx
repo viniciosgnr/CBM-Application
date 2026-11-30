@@ -75,6 +75,12 @@ import {
 } from '@/utils/riskMatrix';
 import { resolveCbmCaseStatus } from '@/utils/cbmCaseStatus';
 import {
+  formatContractEventId,
+  mapConditionToSuggestedTierLevel,
+  mapCriticalityToSeverity,
+  mapTechnologyToEventTypeCode,
+} from '@/utils/cbmEventContract';
+import {
   FAILURE_MODE_OPTIONS,
   FAILURE_MECHANISM_SUBDIVISION_OPTIONS,
 } from '@/utils/taxonomy';
@@ -1536,33 +1542,29 @@ export default function MainPage() {
     );
   };
 
-  // Helpers for Events List and Event Drawer (Attachments 1-15)
+  // Helpers for Events List and Event Drawer according to CBM Data Contract
   const getEventRefCode = (r: AnalysisReport) => {
-    if (r.cmmsNumber && r.cmmsNumber.trim()) return r.cmmsNumber;
-    const fpso = (r.facility || 'PTY').replace(/^FPSO\s+/i, '').trim() || 'PTY';
-    const tech = (r.technology || '').toLowerCase();
-    const techCode = tech.includes('lube') || tech.includes('oil')
-      ? 'LO'
-      : tech.includes('therm')
-      ? 'TH'
-      : 'VA';
-    return `${fpso}26-${techCode}${r.id}`;
+    return formatContractEventId({
+      id: r.id,
+      facility: r.facility,
+      technology: r.technology,
+      raisedDate: r.raisedDate,
+      createdAt: r.createdAt,
+      cmmsNumber: r.cmmsNumber,
+    });
   };
 
-  const getEventLod = (condition?: string | null) => {
-    const c = (condition || '').toUpperCase();
-    if (c.includes('CRITICAL') || c.includes('TIER 1') || c.includes('T1')) return 'Predict';
-    if (c.includes('DEGRADED') || c.includes('TIER 2') || c.includes('T2')) return 'Prevent';
-    if (c.includes('TIER 3') || c.includes('T3')) return 'Recover';
-    return 'Predict';
+  const getEventLod = () => {
+    // CBM Data Contract: LOD = "LOD 1" (context.lodRef = "LOD 1")
+    return 'LOD 1';
   };
 
   const getEventTierDisplay = (condition?: string | null) => {
-    const c = (condition || '').toUpperCase();
-    if (c.includes('CRITICAL') || c.includes('TIER 1') || c.includes('T1')) return 'Tier 1 - Critical';
-    if (c.includes('DEGRADED') || c.includes('TIER 2') || c.includes('T2')) return 'Tier 2 - Degraded';
-    if (c.includes('TIER 3') || c.includes('T3')) return 'Tier 3 - Good';
-    return 'Tier 4 - Good';
+    const suggested = mapConditionToSuggestedTierLevel(condition);
+    if (suggested === 'Tier 1') return 'Tier 1 (Critical)';
+    if (suggested === 'Tier 2') return 'Tier 2 (Degraded)';
+    if (suggested === 'Tier 3') return 'Tier 3 (Good)';
+    return 'Tier 4 (Good)';
   };
 
   const formatEventCreationDateTime = (r: AnalysisReport) => {
@@ -1594,12 +1596,14 @@ export default function MainPage() {
       stored === 'Task initiated' ||
       stored === 'Closed'
     ) {
+      if (totalCount > 0 && completedCount === totalCount) return 'Closed';
+      if (totalCount > 0 && stored === 'Validated') return 'Task initiated';
       return stored;
     }
     if (totalCount > 0 && completedCount === totalCount) return 'Closed';
     if (totalCount > 0) return 'Task initiated';
-    if (stored === 'Closed') return 'Closed';
-    return 'Confirmed';
+    // CBM Data Contract Rule: Status on creation = Validated (VALNR-0002)
+    return 'Validated';
   };
 
   // Columns for Events List Table (Attachments 1-4)
@@ -1845,7 +1849,7 @@ export default function MainPage() {
     const completedCount = linkedTasks.filter(t => (t.status || '').toLowerCase() === 'completed').length;
     const totalTasksCount = linkedTasks.length;
     const eventRef = getEventRefCode(r);
-    const eventLod = getEventLod(techniqueStatus || r.overallCondition);
+    const eventLod = getEventLod();
     const creationDate = formatEventCreationDateTime(r);
     const eventStatus = getEventStatusLabel(r, completedCount, totalTasksCount);
 
@@ -3170,7 +3174,7 @@ export default function MainPage() {
                         : selectedReport.technology === 'Thermography Analysis'
                         ? selectedReport.thermographyStatus || selectedReport.overallCondition
                         : selectedReport.vibrationStatus || selectedReport.overallCondition;
-                    const eventLod = getEventLod(reportCondition);
+                    const eventLod = getEventLod();
                     const eventTier = getEventTierDisplay(reportCondition);
                     const creationDateTime = formatEventCreationDateTime(selectedReport);
                     const reportTasks = tasksList.filter(

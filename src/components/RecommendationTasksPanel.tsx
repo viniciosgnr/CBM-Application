@@ -28,6 +28,7 @@ import {
   TaskDrawerEquipment,
   TaskDrawerWorkOrder,
 } from './TaskManagerDrawer';
+import { formatContractEventId } from '@/utils/cbmEventContract';
 
 interface RecommendationTasksPanelProps {
   report: TaskDrawerReport;
@@ -120,8 +121,13 @@ export default function RecommendationTasksPanel({
       now.getSeconds()
     ).padStart(2, '0')}`;
 
-    const techCode = isLube ? 'LO' : tech.includes('therm') ? 'TH' : 'VA';
-    const eventCode = report.cmmsNumber || `${fpso}26-${techCode}${report.id}`;
+    const eventCode = formatContractEventId({
+      id: report.id,
+      facility: report.facility || eq?.fpso,
+      technology: report.technology,
+      raisedDate: report.raisedDate,
+      cmmsNumber: report.cmmsNumber,
+    });
 
     return {
       type: '',
