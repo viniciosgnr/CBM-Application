@@ -245,12 +245,27 @@ export async function PUT(request: Request) {
     if ('imageUrl' in body) {
       updateData.imageUrl = imageUrl || null;
     }
+    if ('raisedBy' in body && typeof body.raisedBy === 'string') {
+      updateData.raisedBy = body.raisedBy;
+    }
+    if ('targetDate' in body) {
+      updateData.targetDate = body.targetDate || null;
+    }
+    if ('longDescription' in body && typeof body.longDescription === 'string') {
+      updateData.longDescription = body.longDescription;
+    }
+    if ('cof' in body && typeof body.cof === 'string') {
+      updateData.cof = body.cof;
+    }
+    if ('cbmCaseStatus' in body && typeof body.cbmCaseStatus === 'string') {
+      updateData.cbmCaseStatus = body.cbmCaseStatus;
+    }
 
     const hasWoUpdate = 'woNumber' in body;
     const hasEffectivenessUpdate = 'effectiveness' in body;
     const hasCaseStatusUpdate = 'cbmCaseStatus' in body;
 
-    if (hasWoUpdate || hasEffectivenessUpdate || hasCaseStatusUpdate) {
+    if (hasWoUpdate || hasEffectivenessUpdate) {
       const targetWoNumber = hasWoUpdate 
         ? (woNumber && woNumber !== 'N/A' ? woNumber : null) 
         : currentReport.woNumber;
@@ -286,7 +301,9 @@ export async function PUT(request: Request) {
         updateData.woNumber = targetWoNumber;
       }
       updateData.effectiveness = caseStatusInfo.effectiveness;
-      updateData.cbmCaseStatus = caseStatusInfo.cbmCaseStatus;
+      if (!hasCaseStatusUpdate) {
+        updateData.cbmCaseStatus = caseStatusInfo.cbmCaseStatus;
+      }
     }
 
     if (Object.keys(updateData).length === 0) {

@@ -120,7 +120,8 @@ export default function RecommendationTasksPanel({
       now.getSeconds()
     ).padStart(2, '0')}`;
 
-    const eventCode = report.cmmsNumber || `CDI26-MA${report.id}`;
+    const techCode = isLube ? 'LO' : tech.includes('therm') ? 'TH' : 'VA';
+    const eventCode = report.cmmsNumber || `${fpso}26-${techCode}${report.id}`;
 
     return {
       type: '',

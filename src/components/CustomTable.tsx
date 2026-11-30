@@ -14,6 +14,7 @@ interface Column {
   key: string;
   header: string;
   sortable?: boolean;
+  filterable?: boolean;
   widthClass?: string;
   render?: (val: string, row: Record<string, string>) => React.ReactNode;
 }
@@ -399,87 +400,91 @@ export default function CustomTable({
                     )}
 
                     {/* Filter Input & Icon Line (Underline style without box borders, icon on the right) */}
-                    <div className="flex items-center gap-1.5 mt-1.5 w-full relative">
-                      <div
-                        onClick={() => setActiveFilterCol(isOpen ? null : col.key)}
-                        className={`flex items-center justify-between gap-1.5 w-full bg-transparent border-b py-1 cursor-pointer transition-colors ${
-                          isOpen || summaryText
-                            ? 'border-accent-blue text-accent-blue font-semibold'
-                            : 'border-border-panel/40 text-text-muted hover:border-border-panel'
-                        }`}
-                      >
-                        <span className="text-[10px] font-medium truncate flex-1 text-left min-h-[14px]">
-                          {summaryText || ''}
-                        </span>
-                        <SlidersHorizontal size={11} className="flex-shrink-0" />
-                      </div>
-
-                      {/* Multiselect Popover Dropdown */}
-                      {isOpen && (
+                    {col.filterable !== false ? (
+                      <div className="flex items-center gap-1.5 mt-1.5 w-full relative">
                         <div
-                          ref={popoverRef}
-                          className={`absolute top-full ${isRightColumn ? 'right-0' : 'left-0'} mt-1 w-64 bg-[#0d121f] border border-border-panel rounded-lg shadow-2xl p-3 z-50 animate-fadeIn text-left normal-case font-normal text-xs text-text-primary`}
+                          onClick={() => setActiveFilterCol(isOpen ? null : col.key)}
+                          className={`flex items-center justify-between gap-1.5 w-full bg-transparent border-b py-1 cursor-pointer transition-colors ${
+                            isOpen || summaryText
+                              ? 'border-accent-blue text-accent-blue font-semibold'
+                              : 'border-border-panel/40 text-text-muted hover:border-border-panel'
+                          }`}
                         >
-                          {/* Search Input */}
-                          <div className="relative mb-2.5">
-                            <Search size={12} className="absolute left-2.5 top-2.5 text-text-muted" />
-                            <input
-                              type="text"
-                              value={query}
-                              onChange={e =>
-                                setSearchQueries(prev => ({ ...prev, [col.key]: e.target.value }))
-                              }
-                              placeholder="Search..."
-                              className="w-full bg-[#111827] border border-border-panel/80 rounded pl-7 pr-2.5 py-1.5 text-xs text-text-primary focus:border-accent-blue focus:outline-none"
-                            />
-                          </div>
-
-                          {/* Options Checklist */}
-                          <div className="flex flex-col gap-1 max-h-48 overflow-y-auto pr-1">
-                            {/* (Select All) Checkbox */}
-                            <label className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-bg-panel/40 cursor-pointer font-semibold select-none text-text-primary">
-                              <input
-                                type="checkbox"
-                                checked={isAllSelected}
-                                ref={el => {
-                                  if (el) el.indeterminate = isSomeSelected;
-                                }}
-                                onChange={() => handleToggleSelectAll(col.key)}
-                                className="accent-accent-blue cursor-pointer"
-                              />
-                              <span className="text-xs">
-                                (Select All)
-                              </span>
-                            </label>
-
-                            <hr className="border-border-panel/40 my-1" />
-
-                            {/* Column Unique Values */}
-                            {filteredOptions.length > 0 ? (
-                              filteredOptions.map(val => {
-                                const isChecked = selectedSet.has(val);
-                                return (
-                                  <label
-                                    key={val}
-                                    className="flex items-center gap-2 px-2 py-1 rounded hover:bg-bg-panel/40 cursor-pointer text-text-primary select-none text-xs"
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={isChecked}
-                                      onChange={() => handleToggleValue(col.key, val)}
-                                      className="accent-accent-blue cursor-pointer"
-                                    />
-                                    <span className="truncate">{val}</span>
-                                  </label>
-                                );
-                              })
-                            ) : (
-                              <span className="text-text-muted text-xs p-2 italic">No options found</span>
-                            )}
-                          </div>
+                          <span className="text-[10px] font-medium truncate flex-1 text-left min-h-[14px]">
+                            {summaryText || ''}
+                          </span>
+                          <SlidersHorizontal size={11} className="flex-shrink-0" />
                         </div>
-                      )}
-                    </div>
+
+                        {/* Multiselect Popover Dropdown */}
+                        {isOpen && (
+                          <div
+                            ref={popoverRef}
+                            className={`absolute top-full ${isRightColumn ? 'right-0' : 'left-0'} mt-1 w-64 bg-[#0d121f] border border-border-panel rounded-lg shadow-2xl p-3 z-50 animate-fadeIn text-left normal-case font-normal text-xs text-text-primary`}
+                          >
+                            {/* Search Input */}
+                            <div className="relative mb-2.5">
+                              <Search size={12} className="absolute left-2.5 top-2.5 text-text-muted" />
+                              <input
+                                type="text"
+                                value={query}
+                                onChange={e =>
+                                  setSearchQueries(prev => ({ ...prev, [col.key]: e.target.value }))
+                                }
+                                placeholder="Search..."
+                                className="w-full bg-[#111827] border border-border-panel/80 rounded pl-7 pr-2.5 py-1.5 text-xs text-text-primary focus:border-accent-blue focus:outline-none"
+                              />
+                            </div>
+
+                            {/* Options Checklist */}
+                            <div className="flex flex-col gap-1 max-h-48 overflow-y-auto pr-1">
+                              {/* (Select All) Checkbox */}
+                              <label className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-bg-panel/40 cursor-pointer font-semibold select-none text-text-primary">
+                                <input
+                                  type="checkbox"
+                                  checked={isAllSelected}
+                                  ref={el => {
+                                    if (el) el.indeterminate = isSomeSelected;
+                                  }}
+                                  onChange={() => handleToggleSelectAll(col.key)}
+                                  className="accent-accent-blue cursor-pointer"
+                                />
+                                <span className="text-xs">
+                                  (Select All)
+                                </span>
+                              </label>
+
+                              <hr className="border-border-panel/40 my-1" />
+
+                              {/* Column Unique Values */}
+                              {filteredOptions.length > 0 ? (
+                                filteredOptions.map(val => {
+                                  const isChecked = selectedSet.has(val);
+                                  return (
+                                    <label
+                                      key={val}
+                                      className="flex items-center gap-2 px-2 py-1 rounded hover:bg-bg-panel/40 cursor-pointer text-text-primary select-none text-xs"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={isChecked}
+                                        onChange={() => handleToggleValue(col.key, val)}
+                                        className="accent-accent-blue cursor-pointer"
+                                      />
+                                      <span className="truncate">{val}</span>
+                                    </label>
+                                  );
+                                })
+                              ) : (
+                                <span className="text-text-muted text-xs p-2 italic">No options found</span>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-1.5 h-[23px]" />
+                    )}
                   </th>
                 );
               })}

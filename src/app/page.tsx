@@ -39,6 +39,10 @@ import {
   MessageSquare,
   Clock,
   UploadCloud,
+  Pencil,
+  EyeOff,
+  MoreHorizontal,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   WorkOrderStatusPie,
@@ -624,7 +628,20 @@ export default function MainPage() {
   const [reportDetailsOpen, setReportDetailsOpen] = useState(false);
   const [isReportDrawerMaximized, setIsReportDrawerMaximized] = useState(false);
   const [reportTasksPanelOpen, setReportTasksPanelOpen] = useState(false);
+  const [reportRecommendationPanelOpen, setReportRecommendationPanelOpen] = useState(false);
   const [isSavingEffectiveness, setIsSavingEffectiveness] = useState(false);
+
+  // Event & Recommendation Drawer inline edit states
+  const [isEditingEventFocalPoint, setIsEditingEventFocalPoint] = useState(false);
+  const [eventFocalPointDraft, setEventFocalPointDraft] = useState('');
+  const [isEditingEventDueDate, setIsEditingEventDueDate] = useState(false);
+  const [eventDueDateDraft, setEventDueDateDraft] = useState('');
+  const [isEditingRecFocalPoint, setIsEditingRecFocalPoint] = useState(false);
+  const [recFocalPointDraft, setRecFocalPointDraft] = useState('');
+  const [isEditingRecText, setIsEditingRecText] = useState(false);
+  const [recTextDraft, setRecTextDraft] = useState('');
+  const [eventStatusOverrides, setEventStatusOverrides] = useState<Record<number, string>>({});
+  const [recAttachmentDocs, setRecAttachmentDocs] = useState<Record<number, string[]>>({});
 
   // States and Handlers for Work Order (Fault Report) creation
   const [workOrderFormOpen, setWorkOrderFormOpen] = useState(false);
@@ -889,7 +906,30 @@ export default function MainPage() {
     if (report) {
       setSelectedReport(report);
       setReportTasksPanelOpen(false);
+      setReportRecommendationPanelOpen(false);
+      setIsEditingEventFocalPoint(false);
+      setIsEditingEventDueDate(false);
+      setIsEditingRecFocalPoint(false);
+      setIsEditingRecText(false);
       setReportDetailsOpen(true);
+    }
+  };
+
+  // Update event / recommendation field via API
+  const handleUpdateEventField = async (reportId: number, updates: Record<string, string | null>) => {
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: reportId, ...updates }),
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setReports(prev => prev.map(r => (r.id === reportId ? { ...r, ...updated } : r)));
+        setSelectedReport(prev => (prev && prev.id === reportId ? { ...prev, ...updated } : prev));
+      }
+    } catch (err) {
+      console.error('Error updating event field:', err);
     }
   };
 
@@ -1496,36 +1536,81 @@ export default function MainPage() {
     );
   };
 
-  // Definição de colunas para Tabela de Recomendações (Reports) - 12 colunas ajustadas para caber 100% na tela como no Figma
+  // Helpers for Events List and Event Drawer (Attachments 1-15)
+  const getEventRefCode = (r: AnalysisReport) => {
+    if (r.cmmsNumber && r.cmmsNumber.trim()) return r.cmmsNumber;
+    const fpso = (r.facility || 'PTY').replace(/^FPSO\s+/i, '').trim() || 'PTY';
+    const tech = (r.technology || '').toLowerCase();
+    const techCode = tech.includes('lube') || tech.includes('oil')
+      ? 'LO'
+      : tech.includes('therm')
+      ? 'TH'
+      : 'VA';
+    return `${fpso}26-${techCode}${r.id}`;
+  };
+
+  const getEventLod = (condition?: string | null) => {
+    const c = (condition || '').toUpperCase();
+    if (c.includes('CRITICAL') || c.includes('TIER 1') || c.includes('T1')) return 'Predict';
+    if (c.includes('DEGRADED') || c.includes('TIER 2') || c.includes('T2')) return 'Prevent';
+    if (c.includes('TIER 3') || c.includes('T3')) return 'Recover';
+    return 'Predict';
+  };
+
+  const getEventTierDisplay = (condition?: string | null) => {
+    const c = (condition || '').toUpperCase();
+    if (c.includes('CRITICAL') || c.includes('TIER 1') || c.includes('T1')) return 'Tier 1 - Critical';
+    if (c.includes('DEGRADED') || c.includes('TIER 2') || c.includes('T2')) return 'Tier 2 - Degraded';
+    if (c.includes('TIER 3') || c.includes('T3')) return 'Tier 3 - Good';
+    return 'Tier 4 - Good';
+  };
+
+  const formatEventCreationDateTime = (r: AnalysisReport) => {
+    const raw = r.createdAt || r.raisedDate || '';
+    if (!raw) return '2026-11-10 19:12:57';
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)) return raw;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return `${raw} 14:35:00`;
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return raw;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(
+      d.getMinutes()
+    ).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  };
+
+  const getEventStatusLabel = (
+    r: AnalysisReport,
+    completedCount: number,
+    totalCount: number
+  ) => {
+    if (eventStatusOverrides[r.id]) {
+      return eventStatusOverrides[r.id];
+    }
+    const stored = (r.cbmCaseStatus || '').trim();
+    if (
+      stored === 'Validated' ||
+      stored === 'Confirmed' ||
+      stored === 'Task initiated' ||
+      stored === 'Closed'
+    ) {
+      return stored;
+    }
+    if (totalCount > 0 && completedCount === totalCount) return 'Closed';
+    if (totalCount > 0) return 'Task initiated';
+    if (stored === 'Closed') return 'Closed';
+    return 'Confirmed';
+  };
+
+  // Columns for Events List Table (Attachments 1-4)
   const reportColumns = [
     {
-      key: 'fpso',
-      header: 'FPSO',
-      widthClass: 'w-[4.5%]',
-      render: (val: string) => (
-        <span className="text-text-primary font-medium text-[11px]">{val}</span>
-      ),
-    },
-    {
-      key: 'tagNumber',
-      header: 'Tag Number',
-      widthClass: 'w-[8.5%]',
-      render: (val: string) => (
-        <span
-          className="font-semibold text-text-primary text-[11px] leading-snug line-clamp-2 break-all"
-          title={val}
-        >
-          {val}
-        </span>
-      ),
-    },
-    {
-      key: 'name',
-      header: 'Name',
+      key: 'eventRef',
+      header: 'Event Ref.',
       widthClass: 'w-[9%]',
       render: (val: string) => (
         <span
-          className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
+          className="font-medium text-[#cbd5e1] text-[11px] leading-snug break-all"
           title={val}
         >
           {val}
@@ -1533,67 +1618,27 @@ export default function MainPage() {
       ),
     },
     {
-      key: 'equipmentClass',
-      header: 'Equipment Class',
-      widthClass: 'w-[9.5%]',
-      render: (val: string) => {
-        const formatted = formatEquipmentClass(val);
-        return (
+      key: 'assets',
+      header: 'Assets',
+      widthClass: 'w-[12.5%]',
+      render: (val: string) => (
+        <div className="flex flex-col leading-tight">
           <span
-            className="font-medium text-text-primary text-[11px] leading-snug line-clamp-2"
-            title={formatted}
+            className="text-[#cbd5e1] font-medium text-[11px] truncate"
+            title={val}
           >
-            {formatted}
+            {val}
           </span>
-        );
-      },
-    },
-    {
-      key: 'analysisType',
-      header: 'Analysis Type',
-      widthClass: 'w-[7.5%]',
-      render: (val: string) => (
-        <span
-          className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
-          title={val}
-        >
-          {val}
-        </span>
-      ),
-    },
-    {
-      key: 'shortDescription',
-      header: 'Short Description',
-      widthClass: 'w-[9.5%]',
-      render: (val: string) => (
-        <span
-          className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
-          title={val}
-        >
-          {val}
-        </span>
-      ),
-    },
-    {
-      key: 'cbmStatus',
-      header: 'CBM Status',
-      widthClass: 'w-[8.5%]',
-      render: (val: string) => getCompactCbmStatusBadge(val),
-    },
-    {
-      key: 'cbmCaseStatus',
-      header: 'CBM Case Status',
-      widthClass: 'w-[9.5%]',
-      render: (val: string) => (
-        <div className="truncate" title={val}>
-          {getCaseStatusBadge(val)}
+          <span className="text-[#60a5fa] text-[10px] font-medium mt-0.5">
+            + 1 Asset
+          </span>
         </div>
       ),
     },
     {
-      key: 'failureModeDescription',
-      header: 'Failure Mode Description',
-      widthClass: 'w-[9.5%]',
+      key: 'type',
+      header: 'Type',
+      widthClass: 'w-[11%]',
       render: (val: string) => (
         <span
           className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
@@ -1604,19 +1649,48 @@ export default function MainPage() {
       ),
     },
     {
-      key: 'raisedDate',
-      header: 'Raised Date',
+      key: 'source',
+      header: 'Source',
+      widthClass: 'w-[7%]',
+      render: (val: string) => (
+        <span className="text-[#cbd5e1] text-[11px] font-medium">{val}</span>
+      ),
+    },
+    {
+      key: 'lod',
+      header: 'LOD ⓘ',
       widthClass: 'w-[7.5%]',
       render: (val: string) => (
-        <span className="text-[#cbd5e1] text-[11px] whitespace-nowrap">
-          {val}
-        </span>
+        <span className="text-[#cbd5e1] text-[11px]">{val}</span>
       ),
     },
     {
-      key: 'raisedBy',
-      header: 'Raised By',
+      key: 'alertType',
+      header: 'Alert Type',
       widthClass: 'w-[8%]',
+      filterable: false,
+      render: (val: string) => (
+        <span className="text-[#94a3b8] text-[11px]">{val || ''}</span>
+      ),
+    },
+    {
+      key: 'creationDate',
+      header: 'Creation Date',
+      widthClass: 'w-[10%]',
+      render: (val: string) => {
+        const parts = (val || '').split(' ');
+        return (
+          <div className="flex flex-col text-[#cbd5e1] text-[11px] leading-tight">
+            <span>{parts[0] || val}</span>
+            {parts[1] && <span className="text-[#94a3b8] text-[10px]">{parts[1]}</span>}
+          </div>
+        );
+      },
+    },
+    {
+      key: 'focalPoint',
+      header: 'Focal Point',
+      widthClass: 'w-[11.5%]',
       render: (val: string) => (
         <span
           className="text-[#cbd5e1] text-[11px] leading-snug line-clamp-2"
@@ -1627,20 +1701,57 @@ export default function MainPage() {
       ),
     },
     {
-      key: 'recommendation',
-      header: 'Recommendation',
-      widthClass: 'w-[8.5%]',
-      render: (val: string) => {
-        const clean = val ? val.replace(/\s+/g, ' ') : '-';
+      key: 'dueDate',
+      header: 'Due Date',
+      widthClass: 'w-[9.5%]',
+      render: (val: string, row: Record<string, string>) => {
+        if (!val || val === '-') return <span className="text-[#64748b] text-[11px]" />;
+        const isWarn = row.status !== 'Closed';
         return (
           <span
-            className="text-[#a2b4cd] text-[11px] leading-snug line-clamp-2"
-            title={clean}
+            className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+              isWarn ? 'text-[#f59e0b]' : 'text-[#cbd5e1]'
+            }`}
           >
-            {clean}
+            {isWarn && <AlertTriangle size={12} className="text-[#f59e0b] shrink-0" />}
+            <span>{val}</span>
           </span>
         );
       },
+    },
+    {
+      key: 'tasksCompleted',
+      header: 'Tasks Completed',
+      widthClass: 'w-[7.5%]',
+      filterable: false,
+      render: (val: string, row: Record<string, string>) => {
+        const total = Number(row.totalTasksCount || 0);
+        return (
+          <span
+            className={`text-[11px] font-semibold ${
+              total > 0 ? 'text-[#60a5fa]' : 'text-[#64748b]'
+            }`}
+          >
+            {val}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      widthClass: 'w-[6.5%]',
+      render: (val: string) => (
+        <div className="flex items-center justify-between gap-2">
+          <span
+            className="text-[#cbd5e1] text-[11px] leading-tight line-clamp-2"
+            title={val}
+          >
+            {val}
+          </span>
+          <MoreHorizontal size={14} className="text-[#94a3b8] shrink-0" />
+        </div>
+      ),
     },
   ];
 
@@ -1733,9 +1844,24 @@ export default function MainPage() {
     const linkedTasks = tasksList.filter(t => Number(t.reportId) === Number(r.id));
     const completedCount = linkedTasks.filter(t => (t.status || '').toLowerCase() === 'completed').length;
     const totalTasksCount = linkedTasks.length;
+    const eventRef = getEventRefCode(r);
+    const eventLod = getEventLod(techniqueStatus || r.overallCondition);
+    const creationDate = formatEventCreationDateTime(r);
+    const eventStatus = getEventStatusLabel(r, completedCount, totalTasksCount);
 
     return {
       id: String(r.id),
+      eventRef,
+      assets: r.equipmentTag || r.tagNumber,
+      type: r.technology || 'Vibration Analysis',
+      source: 'CBM',
+      lod: eventLod,
+      alertType: '',
+      creationDate,
+      focalPoint: r.raisedBy || 'Sabine Metzner',
+      dueDate: r.targetDate || r.raisedDate || '',
+      tasksCompleted: `${completedCount}/${totalTasksCount}`,
+      status: eventStatus,
       fpso: (r.facility || 'UNY').replace(/^FPSO\s+/i, ''),
       tagNumber: r.tagNumber,
       name: r.machineName || r.component || 'Compressor Performance',
@@ -1744,7 +1870,6 @@ export default function MainPage() {
       effectiveness: resolved.effectiveness,
       shortDescription: r.shortDescription || '-',
       cbmStatus: formatSurveillanceTier(techniqueStatus),
-      tasksCompleted: `${completedCount}/${totalTasksCount}`,
       completedTasksCount: String(completedCount),
       totalTasksCount: String(totalTasksCount),
       cbmCaseStatus: resolved.cbmCaseStatus,
@@ -1834,7 +1959,7 @@ export default function MainPage() {
                 activeTab === 'recommendations' ? 'text-accent-blue' : 'text-text-muted hover:text-text-primary'
               }`}
             >
-              Recommendations
+              Events
               {activeTab === 'recommendations' && (
                 <span className="absolute bottom-[-13px] left-0 right-0 h-[2px] bg-accent-blue" />
               )}
@@ -1971,178 +2096,35 @@ export default function MainPage() {
         )}
 
         {activeTab === 'recommendations' && (
-          <div className="flex flex-col gap-6 animate-fadeIn">
-            {/* Monthly CBM Surveillance Outcomes Stacked Bar Chart Card with Integrated Filters */}
-            <div className="bg-bg-card border border-border-panel rounded-card p-5 flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-border-panel/50">
-                {/* Left: Title & Description */}
-                <div>
-                  <h3 className="text-sm font-bold text-text-primary">Monthly Surveillance Outcomes & CBM Condition</h3>
-                  <p className="text-[11px] text-text-muted mt-0.5">Distribution of monitored asset conditions across collection routines by month</p>
-                </div>
-
-                {/* Right: Integrated Compact Filter Controls */}
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {/* FPSO Multi-Select Popover Filter */}
-                  <div className="relative" ref={recomFpsoPopoverRef}>
-                    <div
-                      onClick={() => setRecomFpsoPopoverOpen(prev => !prev)}
-                      className="flex items-center gap-2 bg-[#111827] border border-border-panel/80 hover:border-accent-blue rounded-lg px-2.5 py-1.5 cursor-pointer transition-colors min-w-[100px] justify-between text-xs"
-                      title="Filter by FPSO"
-                    >
-                      <span className="text-xs font-medium text-text-primary truncate">
-                        {selectedRecomFpsos.size === ALL_RECOM_FPSOS.length
-                          ? 'All FPSOs'
-                          : selectedRecomFpsos.size === 0
-                          ? 'No FPSO'
-                          : Array.from(selectedRecomFpsos).join(', ')}
-                      </span>
-                      <ChevronDown size={13} className={`text-text-muted transition-transform shrink-0 ${recomFpsoPopoverOpen ? 'rotate-180 text-accent-blue' : ''}`} />
-                    </div>
-
-                    {/* Multi-Select Popover */}
-                    {recomFpsoPopoverOpen && (
-                      <div className="absolute top-full right-0 mt-1.5 w-56 bg-[#0d121f] border border-border-panel rounded-lg shadow-2xl p-3 z-50 animate-fadeIn text-left text-xs text-text-primary">
-                        {/* Search Input */}
-                        <div className="relative mb-2.5">
-                          <Search size={12} className="absolute left-2.5 top-2.5 text-text-muted" />
-                          <input
-                            type="text"
-                            value={recomFpsoSearch}
-                            onChange={e => setRecomFpsoSearch(e.target.value)}
-                            placeholder="Search FPSO..."
-                            className="w-full bg-[#111827] border border-border-panel/80 rounded pl-7 pr-2.5 py-1.5 text-xs text-text-primary focus:border-accent-blue focus:outline-none"
-                          />
-                        </div>
-
-                        {/* Options Checklist */}
-                        <div className="flex flex-col gap-1 max-h-48 overflow-y-auto pr-1">
-                          {/* (Select All) Checkbox */}
-                          <label className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-bg-panel/40 cursor-pointer font-semibold select-none text-text-primary">
-                            <input
-                              type="checkbox"
-                              checked={selectedRecomFpsos.size === ALL_RECOM_FPSOS.length}
-                              ref={el => {
-                                if (el) {
-                                  el.indeterminate =
-                                    selectedRecomFpsos.size > 0 &&
-                                    selectedRecomFpsos.size < ALL_RECOM_FPSOS.length;
-                                }
-                              }}
-                              onChange={() => {
-                                if (selectedRecomFpsos.size === ALL_RECOM_FPSOS.length) {
-                                  setSelectedRecomFpsos(new Set());
-                                } else {
-                                  setSelectedRecomFpsos(new Set(ALL_RECOM_FPSOS));
-                                }
-                              }}
-                              className="accent-accent-blue cursor-pointer"
-                            />
-                            <span className="text-xs font-semibold">
-                              (Select All)
-                            </span>
-                          </label>
-
-                          <hr className="border-border-panel/40 my-1" />
-
-                          {/* FPSO Codes without 'FPSO ' prefix */}
-                          {ALL_RECOM_FPSOS.filter(f =>
-                            f.toLowerCase().includes(recomFpsoSearch.toLowerCase())
-                          ).map(fpso => {
-                            const isChecked = selectedRecomFpsos.has(fpso);
-                            return (
-                              <label
-                                key={fpso}
-                                className="flex items-center gap-2 px-2 py-1 rounded hover:bg-bg-panel/40 cursor-pointer text-text-primary select-none text-xs"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={isChecked}
-                                  onChange={() => {
-                                    const next = new Set(selectedRecomFpsos);
-                                    if (next.has(fpso)) {
-                                      next.delete(fpso);
-                                    } else {
-                                      next.add(fpso);
-                                    }
-                                    setSelectedRecomFpsos(next);
-                                  }}
-                                  className="accent-accent-blue cursor-pointer"
-                                />
-                                <span>{fpso}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Analysis Type Dropdown Filter */}
-                  <div className="relative inline-block">
-                    <select
-                      value={recomAnalysisType}
-                      onChange={e => setRecomAnalysisType(e.target.value)}
-                      className="bg-[#111827] border border-border-panel/80 text-text-primary text-xs font-medium rounded-lg px-2.5 py-1.5 pr-7 appearance-none cursor-pointer hover:border-accent-blue focus:outline-none focus:border-accent-blue transition-colors"
-                      title="Filter by Analysis Type"
-                    >
-                      <option value="All" className="bg-[#0b0f19] text-text-primary">All Analysis</option>
-                      <option value="Vibration Analysis" className="bg-[#0b0f19] text-text-primary">Vibration Analysis</option>
-                      <option value="Lube Oil Analysis" className="bg-[#0b0f19] text-text-primary">Lube Oil Analysis</option>
-                      <option value="Thermography Analysis" className="bg-[#0b0f19] text-text-primary">Thermography Analysis</option>
-                    </select>
-                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-text-muted">
-                      <ChevronDown size={13} />
-                    </div>
-                  </div>
-
-                  {/* Time Range Dropdown Filter */}
-                  <div className="relative inline-block">
-                    <select
-                      value={recomTimeRange}
-                      onChange={e => setRecomTimeRange(e.target.value)}
-                      className="bg-[#111827] border border-border-panel/80 text-text-primary text-xs font-medium rounded-lg px-2.5 py-1.5 pr-7 appearance-none cursor-pointer hover:border-accent-blue focus:outline-none focus:border-accent-blue transition-colors"
-                      title="Filter by Time Range"
-                    >
-                      <option value="All Time" className="bg-[#0b0f19] text-text-primary">All Time</option>
-                      <option value="Last Month" className="bg-[#0b0f19] text-text-primary">Last Month</option>
-                      <option value="Last 3 Months" className="bg-[#0b0f19] text-text-primary">Last 3 Months</option>
-                      <option value="Last 6 Months" className="bg-[#0b0f19] text-text-primary">Last 6 Months</option>
-                      <option value="Last Year" className="bg-[#0b0f19] text-text-primary">Last Year</option>
-                    </select>
-                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-text-muted">
-                      <ChevronDown size={13} />
-                    </div>
-                  </div>
-
-                  {/* Total Outcomes Count Pill */}
-                  <span className="text-[10px] text-text-muted bg-[#111827] px-2.5 py-1 rounded-full border border-border-panel whitespace-nowrap shrink-0">
-                    {filteredReportsList.length} Outcomes
-                  </span>
-                </div>
+          <div className="flex flex-col gap-4 animate-fadeIn">
+            {/* Top Events List Pill Selector (Attachments 1-4) */}
+            <div className="flex items-center select-none">
+              <div className="inline-flex items-center bg-[#060912] border border-[#1d2740] rounded-full p-1">
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#1a2c4e] text-[#60a5fa] text-xs font-semibold cursor-default"
+                >
+                  <Check size={13} className="text-[#60a5fa]" />
+                  <span>Events List</span>
+                </button>
               </div>
-
-              <MonthlyConditionBarChart
-                reports={reports}
-                selectedFpsos={Array.from(selectedRecomFpsos)}
-                analysisType={recomAnalysisType}
-                timeRange={recomTimeRange}
-              />
             </div>
 
-            {/* Tabela do Registro de Recomendações */}
+            {/* Events List Table Card */}
             <div className="bg-bg-card border border-border-panel rounded-card p-4">
               {loadingReports ? (
                 <div className="py-8 text-center text-text-muted text-xs font-medium flex items-center justify-center gap-2">
                   <RefreshCw className="animate-spin text-accent-blue" size={14} />
-                  Loading recommendation reports...
+                  Loading events list...
                 </div>
               ) : (
-                <CustomTable 
-                  title="Recommendations & Analysis Outcomes Register" 
-                  columns={reportColumns} 
-                  data={formattedReports} 
+                <CustomTable
+                  title="Events List"
+                  columns={reportColumns}
+                  data={formattedReports}
                   fitColumns={true}
+                  timeRange={recomTimeRange}
+                  onTimeRangeChange={setRecomTimeRange}
                   onRowClick={handleReportRowClick}
                 />
               )}
@@ -2638,6 +2620,7 @@ export default function MainPage() {
                 onReportClick={(report) => {
                   setSelectedReport(report as any);
                   setReportTasksPanelOpen(false);
+                  setReportRecommendationPanelOpen(false);
                   setReportDetailsOpen(true);
                 }}
               />
@@ -3116,7 +3099,7 @@ export default function MainPage() {
         </div>
       )}
 
-      {/* CBM Analysis Report Details SLB Side Drawer */}
+      {/* Event Details & Recommendation/Tasks Side Drawer (Attachments 2-15) */}
       {reportDetailsOpen && selectedReport && (
         <>
           <div
@@ -3128,12 +3111,12 @@ export default function MainPage() {
             className={`fixed top-10 right-0 bottom-0 z-[999] bg-[#0b0f19] border-l border-[#1a2238] flex shadow-2xl transition-all duration-200 ease-out animate-slideLeft ${
               isReportDrawerMaximized
                 ? 'w-full max-w-full'
-                : reportTasksPanelOpen
-                ? 'w-full md:w-[95vw] max-w-[1440px]'
-                : 'w-full md:w-[85vw] max-w-6xl'
+                : reportTasksPanelOpen || reportRecommendationPanelOpen
+                ? 'w-full md:w-[880px] lg:w-[940px] max-w-[96vw]'
+                : 'w-full sm:w-[460px] md:w-[500px] max-w-[95vw]'
             }`}
           >
-            {/* Left Vertical Rail inside Recommendation Drawer (Only Task icon) */}
+            {/* Left Vertical Rail inside Event Drawer (Only Task icon) */}
             <div className="w-14 bg-[#060911] border-r border-[#1a2238] flex flex-col items-center py-4 gap-5 shrink-0 select-none">
               <button
                 type="button"
@@ -3151,495 +3134,672 @@ export default function MainPage() {
               </button>
             </div>
 
-            {/* Right Main Area of Recommendation Drawer */}
+            {/* Right Main Area of Event Drawer */}
             <div className="flex-1 flex flex-col h-full overflow-hidden">
-            {/* Top Bar Header with Section Title & Window Controls */}
-            <div className="border-b border-[#202742] bg-[#0d121f] px-6 py-3.5 flex items-center justify-between select-none shrink-0">
-              <div className="flex items-center gap-2.5">
-                <span className="w-6 h-6 rounded-full bg-[#1e2746] flex items-center justify-center text-accent-blue text-xs font-bold">
-                  <Activity size={13} />
-                </span>
-                <h3 className="text-sm font-bold text-text-primary tracking-wide">
-                  CBM Analysis Report Details
-                </h3>
+              {/* Top Window Controls Bar (Maximize / Minimize + Close) */}
+              <div className="border-b border-[#1a2238] bg-[#0b0f19] px-4 py-2 flex items-center justify-end select-none shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsReportDrawerMaximized((prev) => !prev)}
+                    className="p-1.5 text-text-muted hover:text-text-primary hover:bg-[#1a233a] rounded transition-all cursor-pointer"
+                    title={isReportDrawerMaximized ? 'Restore Drawer' : 'Maximize Drawer'}
+                  >
+                    {isReportDrawerMaximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportDetailsOpen(false)}
+                    className="p-1.5 text-text-muted hover:text-text-primary hover:bg-[#1a233a] rounded transition-all cursor-pointer"
+                    title="Close Drawer"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
               </div>
 
-              {/* Controls: Maximize / Minimize / Close */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsReportDrawerMaximized(prev => !prev)}
-                  className="p-1.5 text-text-muted hover:text-text-primary hover:bg-[#1a233a] rounded transition-all cursor-pointer"
-                  title={isReportDrawerMaximized ? 'Restore Drawer' : 'Maximize Drawer'}
-                >
-                  {isReportDrawerMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReportDetailsOpen(false)}
-                  className="p-1.5 text-text-muted hover:text-text-primary hover:bg-[#1a233a] rounded transition-all cursor-pointer"
-                  title="Close Drawer"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </div>
-
-            {/* Main Drawer Body: Split into Left (Report Details + Tasks Band) and Right (Tasks Panel when open) */}
-            <div className="flex-1 flex overflow-hidden">
-              <div className="flex-1 flex flex-col h-full overflow-hidden">
-                <div className="flex-1 overflow-y-auto p-6">
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                
-                {/* LEFT COLUMN: Details Card + Recommendation Effectiveness Classification (~42% on desktop) */}
-                <div className="lg:col-span-5 flex flex-col gap-5">
-                  <div className="bg-[#0c101d] border border-[#202742] rounded-xl p-5 shadow-lg">
-                    {/* Card Header: Details & Info icon */}
-                    <div className="flex items-center justify-between pb-3 border-b border-[#202742]/80 mb-1 select-none">
-                      <h4 className="text-sm font-semibold text-text-primary tracking-wide">
-                        Details
-                      </h4>
-                      <span title="Report Equipment Details">
-                        <Info size={15} className="text-text-muted hover:text-accent-blue transition-colors cursor-pointer" />
-                      </span>
-                    </div>
-
-                    {/* Rows List */}
-                    <div className="space-y-0 text-xs">
-                      {/* Status (Condition Tier) */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-center">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">Status:</span>
-                        <div className="col-span-7 flex items-center justify-end">
-                          {(() => {
-                            const reportCondition = selectedReport.technology === 'Lube Oil Analysis'
-                              ? (selectedReport.lubeOilStatus || selectedReport.overallCondition)
-                              : selectedReport.technology === 'Thermography Analysis'
-                              ? (selectedReport.thermographyStatus || selectedReport.overallCondition)
-                              : (selectedReport.vibrationStatus || selectedReport.overallCondition);
-                            const cbmTierBadge = getTierBadgeStyle(reportCondition);
-                            return (
-                              <span className={`inline-block px-2.5 py-0.5 rounded text-[11px] font-bold tracking-wide whitespace-nowrap ${cbmTierBadge.bgClass} ${cbmTierBadge.textClass}`}>
-                                {cbmTierBadge.text}
-                              </span>
-                            );
-                          })()}
-                        </div>
-                      </div>
-
-                      {/* CBM Case Status (Dedicated row) */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-center">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">CBM Case Status:</span>
-                        <div className="col-span-7 flex items-center justify-end">
-                          {(() => {
-                            const linkedWo = selectedReport.woNumber ? workOrders.find(w => w.reference === selectedReport.woNumber) : undefined;
-                            const resolved = resolveCbmCaseStatus(selectedReport.overallCondition || '', linkedWo?.status, selectedReport.effectiveness);
-                            return getCaseStatusBadge(resolved.cbmCaseStatus);
-                          })()}
-                        </div>
-                      </div>
-
-                      {/* FPSO */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">FPSO:</span>
-                        <span className="col-span-7 font-semibold text-text-primary text-right">
-                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.fpso ? equipments.find(e => e.tag === selectedReport.equipmentTag)?.fpso.replace(/^FPSO\s+/i, '').trim() : (selectedReport.facility?.replace(/^FPSO\s+/i, '').trim() || '-')}
-                        </span>
-                      </div>
-
-                      {/* System */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">System:</span>
-                        <span className="col-span-7 text-text-primary text-right">
-                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.system || selectedReport.system || 'Oil & Process'}
-                        </span>
-                      </div>
-
-                      {/* Equipment Tag */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">Equipment Tag</span>
-                        <span className="col-span-7 font-bold text-[#fbbf24] font-mono break-all text-right">
-                          {selectedReport.equipmentTag}
-                        </span>
-                      </div>
-
-                      {/* Name */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">Name</span>
-                        <span className="col-span-7 text-text-primary text-right">
-                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.name || selectedReport.component || selectedReport.machineName}
-                        </span>
-                      </div>
-
-                      {/* Equipment Class */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">Equipment Class</span>
-                        <span className="col-span-7 text-text-primary text-right">
-                          {formatEquipmentClass(equipments.find(e => e.tag === selectedReport.equipmentTag)?.class || selectedReport.equipmentClass || 'PUCE')}
-                        </span>
-                      </div>
-
-                      {/* Criticality */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">Criticality</span>
-                        <span className="col-span-7 text-text-primary text-right">
-                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.criticality || selectedReport.cof || 'Medium'}
-                        </span>
-                      </div>
-
-                      {/* Object Type */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">Object Type</span>
-                        <span className="col-span-7 text-text-primary text-right">
-                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.objectType || 'NCE'}
-                        </span>
-                      </div>
-
-                      {/* Last update */}
-                      <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">Last update</span>
-                        <span className="col-span-7 text-text-primary font-mono text-[11px] text-right">
-                          {equipments.find(e => e.tag === selectedReport.equipmentTag)?.lastUpdate || selectedReport.raisedDate || selectedReport.createdAt?.substring(0, 10)}
-                        </span>
-                      </div>
-
-                      {/* Condition Assessment (Observations) */}
-                      <div className="grid grid-cols-12 py-2.5 items-start">
-                        <span className="col-span-5 text-[#8a94a6] font-medium">Condition Assesment (Observations)</span>
-                        <span className="col-span-7 text-text-primary leading-relaxed text-[11px] text-right">
-                          {selectedReport.conditionAssessment || `Surveillance assessment for ${selectedReport.equipmentTag} evaluated as ${selectedReport.overallCondition || 'Tier 1'} based on Vibration Analysis parameters.`}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Recommendation Effectiveness Classification (ISO 6.4.6.1) positioned below Details */}
+              {/* Split Body: Left Column (Event Details + Bottom Bands) and Right Column (Recommendation Panel OR Tasks Panel) */}
+              <div className="flex-1 flex overflow-hidden">
+                {/* LEFT COLUMN: Event Details */}
+                <div className="flex-1 flex flex-col h-full overflow-hidden border-r border-[#1a2238]">
                   {(() => {
-                    const linkedWo = selectedReport.woNumber ? workOrders.find(w => w.reference === selectedReport.woNumber) : undefined;
-                    const resolved = resolveCbmCaseStatus(selectedReport.overallCondition || '', linkedWo?.status, selectedReport.effectiveness);
-                    const currentCaseStatus = resolved.cbmCaseStatus;
-                    const isGood = selectedReport.overallCondition?.includes('Good') || selectedReport.overallCondition?.includes('Tier 3') || selectedReport.overallCondition?.includes('Tier 4');
-                    const isAwaitingFeedback = currentCaseStatus === 'Awaiting Feedback';
-                    const isClosed = currentCaseStatus === 'Closed';
-                    const isCancelled = currentCaseStatus === 'Cancelled';
-                    const isAwaitingAction = currentCaseStatus === 'Awaiting Action';
-
-                    const isSelectEnabled = !isGood && !isCancelled && (isAwaitingFeedback || isClosed);
-
-                    let helperMsg = '';
-                    if (isGood) {
-                      helperMsg = 'N/A: Not applicable (routine baseline surveillance with no corrective action required).';
-                    } else if (isCancelled) {
-                      helperMsg = 'Case Cancelled: Work Order was cancelled, no effectiveness evaluation required.';
-                    } else if (!selectedReport.woNumber || selectedReport.woNumber === 'N/A') {
-                      helperMsg = 'Awaiting Action: No Work Order linked. Select an assigned Work Order on the right. Effectiveness selection will be enabled once the Work Order is Completed.';
-                    } else if (isAwaitingAction) {
-                      helperMsg = `Awaiting Action: Work Order ${selectedReport.woNumber} is currently ${linkedWo?.status || 'Open'}. Effectiveness selection will be enabled once the Work Order is Completed.`;
-                    } else if (isAwaitingFeedback) {
-                      helperMsg = `Awaiting Feedback: Work Order ${selectedReport.woNumber} has been Completed! Please assign the Recommendation Effectiveness below to finalize and Close this CBM case.`;
-                    } else {
-                      helperMsg = EFFECTIVENESS_DESCRIPTIONS[selectedReport.effectiveness || 'Not Yet Assessable'] || EFFECTIVENESS_DESCRIPTIONS['Not Yet Assessable'];
-                    }
-
-                    const currentVal = isGood 
-                      ? 'N/A' 
-                      : (selectedReport.effectiveness || 'Pending Assessment');
+                    const eventRef = getEventRefCode(selectedReport);
+                    const reportCondition =
+                      selectedReport.technology === 'Lube Oil Analysis'
+                        ? selectedReport.lubeOilStatus || selectedReport.overallCondition
+                        : selectedReport.technology === 'Thermography Analysis'
+                        ? selectedReport.thermographyStatus || selectedReport.overallCondition
+                        : selectedReport.vibrationStatus || selectedReport.overallCondition;
+                    const eventLod = getEventLod(reportCondition);
+                    const eventTier = getEventTierDisplay(reportCondition);
+                    const creationDateTime = formatEventCreationDateTime(selectedReport);
+                    const reportTasks = tasksList.filter(
+                      (t) => Number(t.reportId) === Number(selectedReport.id)
+                    );
+                    const completedCount = reportTasks.filter(
+                      (t) => (t.status || '').toLowerCase() === 'completed'
+                    ).length;
+                    const eventStatus = getEventStatusLabel(
+                      selectedReport,
+                      completedCount,
+                      reportTasks.length
+                    );
+                    const statusDotColor =
+                      eventStatus === 'Validated' || eventStatus === 'Confirmed'
+                        ? 'bg-[#84cc16]'
+                        : eventStatus === 'Task initiated'
+                        ? 'bg-[#38bdf8]'
+                        : 'bg-[#22c55e]';
+                    const matchedEquip = equipments.find(
+                      (e) => e.tag === selectedReport.equipmentTag
+                    );
+                    const systemName =
+                      matchedEquip?.system || selectedReport.system || 'Oil & Process';
+                    const focalPointName = selectedReport.raisedBy || 'Isabela Duarte';
+                    const dueDateVal =
+                      selectedReport.targetDate ||
+                      selectedReport.raisedDate ||
+                      '2026-11-19';
 
                     return (
-                      <div className="bg-[#0c101d] border border-[#202742] rounded-xl p-4 shadow-lg space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-text-primary uppercase tracking-wider">
-                            <CheckCircle2 size={13} className="text-[#10b981] shrink-0" />
-                            <span>Recommendation Effectiveness Classification (ISO 6.4.6.1)</span>
+                      <>
+                        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+                          {/* Event Header Title & Last Updated */}
+                          <div className="space-y-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <h3 className="text-sm font-bold text-white tracking-wide">
+                                {eventRef} - {selectedReport.technology || 'Vibration Analysis'}
+                              </h3>
+                              <button
+                                type="button"
+                                className="text-[#94a3b8] hover:text-white p-0.5 rounded transition-colors cursor-pointer"
+                                title="Event options"
+                              >
+                                <MoreHorizontal size={16} />
+                              </button>
+                            </div>
+                            <p className="text-[11px] text-[#8a94a6]">
+                              Last updated: {creationDateTime}
+                            </p>
+                            <p className="text-[11px] text-[#8a94a6]">
+                              Last updated by: {focalPointName}
+                            </p>
                           </div>
-                          {isSavingEffectiveness && (
-                            <span className="text-[9px] text-[#60a5fa] font-semibold animate-pulse lowercase">
-                              saving...
-                            </span>
-                          )}
-                        </div>
 
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <label className="text-[#8a94a6] font-medium text-xs flex items-center gap-1.5">
-                            Effectiveness Status:
-                            {!isSelectEnabled && (
-                              <span className="text-[10px] text-text-muted lowercase">
-                                (locked)
+                          {/* Event Short Description / Observations */}
+                          <p className="text-xs text-[#cbd5e1] leading-relaxed pt-1">
+                            {selectedReport.shortDescription &&
+                            selectedReport.shortDescription !== '-'
+                              ? selectedReport.shortDescription
+                              : selectedReport.conditionAssessment ||
+                                "Abnormal behaviour tracker Refactored event's description."}
+                          </p>
+
+                          {/* Event Key-Value Metadata List (Attachment 15) */}
+                          <div className="space-y-2.5 text-xs pt-1">
+                            {/* Status */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">Status</span>
+                              <div className="col-span-7 flex items-center">
+                                <div className="relative inline-flex items-center">
+                                  <span
+                                    className={`w-2 h-2 rounded-full mr-2 shrink-0 ${statusDotColor}`}
+                                  />
+                                  <select
+                                    aria-label="Event Status"
+                                    value={eventStatus}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      setEventStatusOverrides((prev) => ({
+                                        ...prev,
+                                        [selectedReport.id]: nextVal,
+                                      }));
+                                      handleUpdateEventField(selectedReport.id, {
+                                        cbmCaseStatus: nextVal,
+                                      });
+                                    }}
+                                    className="bg-transparent text-[#f1f5f9] font-medium text-xs pr-4 appearance-none cursor-pointer focus:outline-none"
+                                  >
+                                    <option value="Validated" className="bg-[#0c101d] text-[#f1f5f9]">
+                                      Validated
+                                    </option>
+                                    <option value="Confirmed" className="bg-[#0c101d] text-[#f1f5f9]">
+                                      Confirmed
+                                    </option>
+                                    <option value="Task initiated" className="bg-[#0c101d] text-[#f1f5f9]">
+                                      Task initiated
+                                    </option>
+                                    <option value="Closed" className="bg-[#0c101d] text-[#f1f5f9]">
+                                      Closed
+                                    </option>
+                                  </select>
+                                  <ChevronDown
+                                    size={12}
+                                    className="text-[#8a94a6] pointer-events-none -ml-3"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Created on */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">Created on</span>
+                              <span className="col-span-7 text-[#f1f5f9]">{creationDateTime}</span>
+                            </div>
+
+                            {/* Created by */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">Created by</span>
+                              <span className="col-span-7 text-[#f1f5f9]">{focalPointName}</span>
+                            </div>
+
+                            {/* Asset */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">Asset</span>
+                              <span
+                                className="col-span-7 text-[#f1f5f9] font-medium truncate"
+                                title={selectedReport.equipmentTag}
+                              >
+                                {selectedReport.equipmentTag}
                               </span>
-                            )}
-                          </label>
-                          <div className="relative min-w-[220px]">
-                            <select
-                              disabled={!isSelectEnabled}
-                              value={currentVal}
-                              onChange={(e) => handleEffectivenessChange(e.target.value)}
-                              className={`w-full bg-[#0b0f19] border rounded px-3 py-1.5 text-xs appearance-none pr-8 transition-colors font-semibold ${
-                                isSelectEnabled
-                                  ? 'border-[#3b82f6] text-[#f1f5f9] cursor-pointer hover:border-[#60a5fa]'
-                                  : 'border-[#232a42] text-[#64748b] cursor-not-allowed opacity-80'
-                              }`}
-                            >
-                              {isGood ? (
-                                <option value="N/A" className="bg-[#0c101d] text-[#f1f5f9]">N/A</option>
-                              ) : (
-                                <>
-                                  <option value="Pending Assessment" disabled className="bg-[#0c101d] text-[#94a3b8]">
-                                    Pending Assessment (Select to Close)
-                                  </option>
-                                  <option value="Effective" className="bg-[#0c101d] text-[#f1f5f9]">Effective</option>
-                                  <option value="Partially Effective" className="bg-[#0c101d] text-[#f1f5f9]">Partially Effective</option>
-                                  <option value="Ineffective" className="bg-[#0c101d] text-[#f1f5f9]">Ineffective</option>
-                                  <option value="Not Yet Assessable" className="bg-[#0c101d] text-[#f1f5f9]">Not Yet Assessable</option>
-                                </>
-                              )}
-                            </select>
-                            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2.5 text-[#8a94a6]">
-                              <ChevronDown size={14} />
+                            </div>
+
+                            {/* System */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">System</span>
+                              <span className="col-span-7 text-[#f1f5f9]">{systemName}</span>
+                            </div>
+
+                            {/* Event Source */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">Event Source</span>
+                              <span className="col-span-7 text-[#f1f5f9]">CBM</span>
+                            </div>
+
+                            {/* LOD */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">LOD</span>
+                              <span className="col-span-7 text-[#f1f5f9]">{eventLod}</span>
+                            </div>
+
+                            {/* Tier */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">Tier</span>
+                              <span className="col-span-7 text-[#f1f5f9]">{eventTier}</span>
+                            </div>
+
+                            {/* Focal Point * */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">Focal Point *</span>
+                              <div className="col-span-7 flex items-center gap-2">
+                                {isEditingEventFocalPoint ? (
+                                  <div className="flex items-center gap-1.5 w-full">
+                                    <input
+                                      type="text"
+                                      value={eventFocalPointDraft}
+                                      onChange={(e) => setEventFocalPointDraft(e.target.value)}
+                                      className="bg-[#060911] border border-[#2d3a58] rounded px-2 py-0.5 text-xs text-white w-full focus:border-accent-blue focus:outline-none"
+                                      autoFocus
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (eventFocalPointDraft.trim()) {
+                                          handleUpdateEventField(selectedReport.id, {
+                                            raisedBy: eventFocalPointDraft.trim(),
+                                          });
+                                        }
+                                        setIsEditingEventFocalPoint(false);
+                                      }}
+                                      className="text-[#22c55e] hover:text-white cursor-pointer"
+                                      title="Save"
+                                    >
+                                      <Check size={13} />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <span className="text-[#f1f5f9]">{focalPointName}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEventFocalPointDraft(focalPointName);
+                                        setIsEditingEventFocalPoint(true);
+                                      }}
+                                      className="text-[#8a94a6] hover:text-white transition-colors cursor-pointer"
+                                      title="Edit Focal Point"
+                                    >
+                                      <Pencil size={12} />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Due Date */}
+                            <div className="grid grid-cols-12 items-center">
+                              <span className="col-span-5 text-[#8a94a6]">Due Date</span>
+                              <div className="col-span-7 flex items-center gap-2">
+                                {isEditingEventDueDate ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="date"
+                                      value={eventDueDateDraft}
+                                      onChange={(e) => setEventDueDateDraft(e.target.value)}
+                                      className="bg-[#060911] border border-[#2d3a58] rounded px-2 py-0.5 text-xs text-white focus:border-accent-blue focus:outline-none [color-scheme:dark]"
+                                      autoFocus
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (eventDueDateDraft) {
+                                          handleUpdateEventField(selectedReport.id, {
+                                            targetDate: eventDueDateDraft,
+                                          });
+                                        }
+                                        setIsEditingEventDueDate(false);
+                                      }}
+                                      className="text-[#22c55e] hover:text-white cursor-pointer"
+                                      title="Save"
+                                    >
+                                      <Check size={13} />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <span className="text-[#f1f5f9]">{dueDateVal}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEventDueDateDraft(dueDateVal);
+                                        setIsEditingEventDueDate(true);
+                                      }}
+                                      className="text-[#8a94a6] hover:text-white transition-colors cursor-pointer"
+                                      title="Edit Due Date"
+                                    >
+                                      <Pencil size={12} />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Watchers */}
+                            <div className="grid grid-cols-12 items-start pt-1">
+                              <span className="col-span-5 text-[#8a94a6]">Watchers</span>
+                              <div className="col-span-7 flex items-start justify-between">
+                                <div className="flex flex-col gap-1.5 text-[#f1f5f9]">
+                                  <span>Myself</span>
+                                  <span>Rômulo Bravo</span>
+                                  <span>Primael Tiomela</span>
+                                  <span>{focalPointName}</span>
+                                </div>
+                                <EyeOff
+                                  size={14}
+                                  className="text-[#8a94a6] hover:text-white cursor-pointer mt-0.5 shrink-0"
+                                />
+                              </div>
                             </div>
                           </div>
                         </div>
 
-                        <div className={`text-[11px] italic border rounded p-2.5 leading-relaxed ${
-                          isAwaitingFeedback
-                            ? 'bg-[#0284c7]/10 border-[#0284c7]/30 text-[#38bdf8]'
-                            : 'bg-[#0b0f19]/80 border-[#1e2538] text-[#94a3b8]'
-                        }`}>
-                          {helperMsg}
+                        {/* Bottom Action Bands: "Recommendation >" and "Tasks (N) >" (Attachment 15) */}
+                        <div className="shrink-0 select-none">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReportRecommendationPanelOpen((prev) => {
+                                const next = !prev;
+                                if (next) setReportTasksPanelOpen(false);
+                                return next;
+                              });
+                            }}
+                            className={`w-full px-5 py-3.5 border-t border-[#1a2238] flex items-center justify-between text-xs font-bold transition-colors cursor-pointer ${
+                              reportRecommendationPanelOpen
+                                ? 'bg-[#04070e] text-white'
+                                : 'bg-[#0d121f] hover:bg-[#131b2e] text-text-primary'
+                            }`}
+                          >
+                            <span>Recommendation</span>
+                            <ChevronRight
+                              size={15}
+                              className={`transition-transform ${
+                                reportRecommendationPanelOpen
+                                  ? 'text-white translate-x-0.5'
+                                  : 'text-text-muted'
+                              }`}
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReportTasksPanelOpen((prev) => {
+                                const next = !prev;
+                                if (next) setReportRecommendationPanelOpen(false);
+                                return next;
+                              });
+                            }}
+                            className={`w-full px-5 py-3.5 border-t border-[#1a2238] flex items-center justify-between text-xs font-bold transition-colors cursor-pointer ${
+                              reportTasksPanelOpen
+                                ? 'bg-[#04070e] text-white'
+                                : 'bg-[#0d121f] hover:bg-[#131b2e] text-text-primary'
+                            }`}
+                          >
+                            <span>Tasks ({reportTasks.length})</span>
+                            <ChevronRight
+                              size={15}
+                              className={`transition-transform ${
+                                reportTasksPanelOpen
+                                  ? 'text-white translate-x-0.5'
+                                  : 'text-text-muted'
+                              }`}
+                            />
+                          </button>
                         </div>
-                      </div>
+                      </>
                     );
                   })()}
                 </div>
 
-                {/* RIGHT CARD: Supporting Images / Analytical Evidence (~58% on desktop) */}
-                <div className="lg:col-span-7 bg-[#0c101d] border border-[#202742] rounded-xl p-5 shadow-lg space-y-5">
-                  {/* Card Header: Title & Action Buttons */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-[#202742]/80 gap-3 select-none">
-                    <h4 className="text-sm font-semibold text-text-primary tracking-wide">
-                      Supporting Images / Analytical Evidence
-                    </h4>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {/* Remove image button (only when image exists) */}
-                      {selectedReport.imageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => handleReportImageRemove(selectedReport.id)}
-                          className="flex items-center gap-1.5 px-3 py-1 rounded-full border border-[#f87171]/40 text-[#f87171] hover:bg-[#f87171]/10 text-xs font-medium transition-colors cursor-pointer"
-                          title="Remove attached image"
-                        >
-                          <Trash2 size={12} />
-                          Remove
-                        </button>
-                      )}
-
-                      {/* Change Image / Attach Image button */}
-                      <label className="flex items-center gap-1.5 px-3 py-1 rounded-full border border-[#202742] bg-[#121626] hover:border-accent-blue text-xs text-text-primary font-medium transition-colors cursor-pointer">
-                        <RefreshCw size={12} className="text-accent-blue" />
-                        {selectedReport.imageUrl ? 'Change Image' : 'Change Image'}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) handleReportImageUpload(selectedReport.id, file);
-                          }}
-                        />
-                      </label>
-
-                      {/* Download Image button */}
+                {/* RIGHT COLUMN LEVEL 1: Embedded Recommendation Panel (Attachment 15) */}
+                {reportRecommendationPanelOpen && (
+                  <div className="w-full sm:w-[380px] lg:w-[440px] xl:w-[460px] shrink-0 h-full bg-[#0b0f19] flex flex-col overflow-hidden animate-fadeIn">
+                    {/* Recommendation Header */}
+                    <div className="px-5 py-3.5 border-b border-[#1a2238] flex items-center justify-between shrink-0">
+                      <h4 className="text-sm font-bold text-white tracking-wide">
+                        Recommendation
+                      </h4>
                       <button
                         type="button"
-                        disabled={!selectedReport.imageUrl}
-                        onClick={() => {
-                          if (!selectedReport.imageUrl) return;
-                          const a = document.createElement('a');
-                          a.href = selectedReport.imageUrl;
-                          a.download = `analytical_evidence_${selectedReport.equipmentTag || 'report'}.png`;
-                          a.click();
-                        }}
-                        className={`flex items-center gap-1.5 px-3 py-1 rounded-full border border-[#202742] bg-[#121626] text-xs font-medium transition-colors ${
-                          selectedReport.imageUrl
-                            ? 'hover:border-accent-blue text-text-primary cursor-pointer'
-                            : 'opacity-40 text-text-muted cursor-not-allowed'
-                        }`}
-                        title={selectedReport.imageUrl ? 'Download Image' : 'No image to download'}
+                        onClick={() => setReportRecommendationPanelOpen(false)}
+                        className="text-[#8a94a6] hover:text-white p-1 rounded transition-colors cursor-pointer"
+                        title="Close Recommendation Panel"
                       >
-                        <Download size={12} className={selectedReport.imageUrl ? 'text-accent-blue' : 'text-text-muted'} />
-                        Download Image
+                        <X size={16} />
                       </button>
                     </div>
-                  </div>
 
-                  {/* ONLY render image container when imageUrl exists; otherwise DO NOT USE ANY SPACE */}
-                  {selectedReport.imageUrl && (
-                    <div className="p-3 bg-white rounded-lg border border-[#202742] flex items-center justify-center">
-                      <img
-                        src={selectedReport.imageUrl}
-                        alt="Analytical Evidence"
-                        className="max-h-[300px] w-auto object-contain mx-auto"
-                      />
-                    </div>
-                  )}
+                    {/* Recommendation Body (Strictly Attachment 15 fields) */}
+                    <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-xs">
+                      {/* Recommendation ID */}
+                      <div className="space-y-1">
+                        <span className="text-[#8a94a6] block text-xs">
+                          Recommendation ID
+                        </span>
+                        <span className="text-sm font-bold text-white tracking-wide block">
+                          CBM-REC-{String(selectedReport.id).padStart(6, '0')}
+                        </span>
+                      </div>
 
-                  {/* Metadata Rows List */}
-                  <div className="space-y-0 text-xs">
-                    {/* Component */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Component</span>
-                      <span className="col-span-7 font-normal text-text-primary">{selectedReport.component || 'Main assembly'}</span>
-                    </div>
+                      {/* Key-Value Metadata */}
+                      <div className="space-y-2.5 pt-1">
+                        {/* Component */}
+                        <div className="grid grid-cols-12 items-start">
+                          <span className="col-span-5 text-[#8a94a6]">Component</span>
+                          <span className="col-span-7 text-[#f1f5f9]">
+                            {selectedReport.component || 'Main Assembly'}
+                          </span>
+                        </div>
 
-                    {/* Raised by */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Raised by</span>
-                      <span className="col-span-7 font-normal text-text-primary">{selectedReport.raisedBy || 'Fernanda Lima'}</span>
-                    </div>
+                        {/* Failure mode */}
+                        <div className="grid grid-cols-12 items-start">
+                          <span className="col-span-5 text-[#8a94a6]">Failure mode</span>
+                          <span className="col-span-7 text-[#f1f5f9]">
+                            {selectedReport.failureModeDescription || 'NOI - Abnormal Noise'}
+                          </span>
+                        </div>
 
-                    {/* Raised Date */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Raised Date</span>
-                      <span className="col-span-7 font-normal text-text-primary font-mono text-[11px]">{selectedReport.raisedDate || selectedReport.createdAt?.substring(0, 10)}</span>
-                    </div>
-
-                    {/* Target Date */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Target Date</span>
-                      <span className="col-span-7 font-normal text-text-primary font-mono text-[11px]">{selectedReport.targetDate || selectedReport.raisedDate || 'N/A'}</span>
-                    </div>
-
-                    {/* Short Description */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Short Description</span>
-                      <span className="col-span-7 font-normal text-text-primary">{selectedReport.shortDescription || 'Cavitation'}</span>
-                    </div>
-
-                    {/* Work Order Number */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-center">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Work Order Number</span>
-                      <div className="col-span-7 flex items-center justify-end gap-2">
-                        <select
-                          value={selectedReport.woNumber || 'N/A'}
-                          onChange={(e) => handleReportWoChange(selectedReport.id, e.target.value)}
-                          className="bg-[#141a2e] border border-[#263152] text-accent-blue font-semibold rounded px-2 py-1 text-xs focus:outline-none focus:border-accent-blue transition-colors font-mono cursor-pointer max-w-[210px] truncate"
-                          title="Select Work Order assigned to this equipment"
-                        >
-                          <option value="N/A" className="bg-[#141a2e] text-text-muted">N/A (No Work Order)</option>
-                          {availableWosForReport.map(wo => (
-                            <option key={wo.id || wo.reference} value={wo.reference} className="bg-[#141a2e] text-text-primary">
-                              {wo.reference} ({wo.status})
-                            </option>
-                          ))}
-                        </select>
-                        {selectedReport.woNumber && selectedReport.woNumber !== 'N/A' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReportDetailsOpen(false);
-                              navigateToWorkOrder(selectedReport.woNumber!);
-                            }}
-                            className="text-[10px] text-accent-blue hover:underline font-semibold cursor-pointer whitespace-nowrap"
+                        {/* Failure mechanism */}
+                        <div className="grid grid-cols-12 items-start">
+                          <span className="col-span-5 text-[#8a94a6]">Failure mechanism</span>
+                          <span
+                            className="col-span-7 text-[#f1f5f9] truncate"
+                            title={
+                              selectedReport.failureMechanismSubdivision ||
+                              'Material Failure - Cavitation'
+                            }
                           >
-                            (View WO)
-                          </button>
+                            {selectedReport.failureMechanismSubdivision ||
+                              'Material Failure - Cavitation'}
+                          </span>
+                        </div>
+
+                        {/* Focal Point * */}
+                        <div className="grid grid-cols-12 items-center">
+                          <span className="col-span-5 text-[#8a94a6]">Focal Point *</span>
+                          <div className="col-span-7 flex items-center gap-2">
+                            {isEditingRecFocalPoint ? (
+                              <div className="flex items-center gap-1.5 w-full">
+                                <input
+                                  type="text"
+                                  value={recFocalPointDraft}
+                                  onChange={(e) => setRecFocalPointDraft(e.target.value)}
+                                  className="bg-[#060911] border border-[#2d3a58] rounded px-2 py-0.5 text-xs text-white w-full focus:border-accent-blue focus:outline-none"
+                                  autoFocus
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (recFocalPointDraft.trim()) {
+                                      handleUpdateEventField(selectedReport.id, {
+                                        cof: recFocalPointDraft.trim(),
+                                      });
+                                    }
+                                    setIsEditingRecFocalPoint(false);
+                                  }}
+                                  className="text-[#22c55e] hover:text-white cursor-pointer"
+                                  title="Save"
+                                >
+                                  <Check size={13} />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="text-[#f1f5f9]">
+                                  {selectedReport.cof || 'Medium'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRecFocalPointDraft(selectedReport.cof || 'Medium');
+                                    setIsEditingRecFocalPoint(true);
+                                  }}
+                                  className="text-[#8a94a6] hover:text-white transition-colors cursor-pointer"
+                                  title="Edit Focal Point"
+                                >
+                                  <Pencil size={12} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Recommendation Text Block */}
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#8a94a6]">Recommendation</span>
+                          {!isEditingRecText && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRecTextDraft(
+                                  selectedReport.longDescription ||
+                                    'Inspect suction strainer and upstream isolation valves for blockage or throttling.\nVerify net positive suction head (NPSHa) against pump design curve (NPSHr).\nCheck suction pressure transmitters and discharge recirculation line operation.\nInspect pump impeller vanes and wear rings for cavitation pitting.'
+                                );
+                                setIsEditingRecText(true);
+                              }}
+                              className="text-[#8a94a6] hover:text-white transition-colors cursor-pointer"
+                              title="Edit Recommendation"
+                            >
+                              <Pencil size={12} />
+                            </button>
+                          )}
+                        </div>
+                        {isEditingRecText ? (
+                          <div className="space-y-2">
+                            <textarea
+                              rows={5}
+                              value={recTextDraft}
+                              onChange={(e) => setRecTextDraft(e.target.value)}
+                              className="w-full bg-[#060911] border border-[#2d3a58] rounded p-2 text-xs text-[#f1f5f9] leading-relaxed focus:border-accent-blue focus:outline-none"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setIsEditingRecText(false)}
+                                className="px-2.5 py-1 rounded text-[11px] text-[#94a3b8] hover:text-white cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleUpdateEventField(selectedReport.id, {
+                                    longDescription: recTextDraft,
+                                  });
+                                  setIsEditingRecText(false);
+                                }}
+                                className="px-3 py-1 rounded bg-accent-blue text-[#090d16] font-semibold text-[11px] cursor-pointer"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[#f1f5f9] leading-relaxed whitespace-pre-line text-xs">
+                            {selectedReport.longDescription ||
+                              'Inspect suction strainer and upstream isolation valves for blockage or throttling.\nVerify net positive suction head (NPSHa) against pump design curve (NPSHr).\nCheck suction pressure transmitters and discharge recirculation line operation.\nInspect pump impeller vanes and wear rings for cavitation pitting.'}
+                          </p>
                         )}
                       </div>
-                    </div>
 
-                    {/* Failure Mode Description */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Failure Mode Description</span>
-                      <span className="col-span-7 font-medium text-[#f59e0b]">{selectedReport.failureModeDescription || 'NOI - Abnormal Noise'}</span>
-                    </div>
+                      {/* Attachments Section (Attachment 15) */}
+                      <div className="space-y-3 pt-2 border-t border-[#1a2238]/60">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-medium text-[#f1f5f9]">
+                            Attachments
+                          </span>
+                          <label className="text-[11px] text-[#60a5fa] hover:underline cursor-pointer">
+                            + Add
+                            <input
+                              type="file"
+                              accept="image/*,.pdf,.doc,.docx"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) {
+                                  if (file.type.startsWith('image/')) {
+                                    handleReportImageUpload(selectedReport.id, file);
+                                  } else {
+                                    setRecAttachmentDocs((prev) => {
+                                      const existing = prev[selectedReport.id] || [
+                                        'Document_1.pdf',
+                                        'Document_2.pdf',
+                                      ];
+                                      return {
+                                        ...prev,
+                                        [selectedReport.id]: [...existing, file.name],
+                                      };
+                                    });
+                                  }
+                                }
+                              }}
+                            />
+                          </label>
+                        </div>
 
-                    {/* Failure Mechanism Subdivision */}
-                    <div className="grid grid-cols-12 py-2.5 border-b border-[#182035]/80 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Failure Mechanism Subdivision</span>
-                      <span className="col-span-7 font-normal text-text-primary">{selectedReport.failureMechanismSubdivision || 'Mechanical Failure - Cavitation'}</span>
-                    </div>
+                        {selectedReport.imageUrl && (
+                          <div className="relative p-2 bg-white rounded-lg border border-[#202742] flex items-center justify-center">
+                            <img
+                              src={selectedReport.imageUrl}
+                              alt="Attachment"
+                              className="max-h-[180px] w-auto object-contain mx-auto"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleReportImageRemove(selectedReport.id)}
+                              className="absolute top-1.5 right-1.5 bg-[#0b0f19]/80 text-[#94a3b8] hover:text-white rounded-full p-1 cursor-pointer"
+                              title="Remove image"
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        )}
 
-                    {/* Long Description (Recommendations) */}
-                    <div className="grid grid-cols-12 py-2.5 items-start">
-                      <span className="col-span-5 text-[#8a94a6] font-medium">Long Description (Recommendations)</span>
-                      <span className="col-span-7 font-normal text-text-primary leading-relaxed whitespace-pre-line text-[11px]">
-                        {selectedReport.longDescription || 'Inspect suction strainer and upstream isolation valves for blockage or throttling. Verify net positive suction head (NPSHa) against pump design curve (NPSHr). Check suction pressure transmitters and discharge recirculation line operation. Inspect pump impeller vanes and wear rings for cavitation pitting.'}
-                      </span>
+                        <div className="flex flex-wrap items-start gap-4 pt-1">
+                          {(
+                            recAttachmentDocs[selectedReport.id] || [
+                              'Document_1.pdf',
+                              'Document_2.pdf',
+                            ]
+                          ).map((docName, idx) => (
+                            <div
+                              key={`${docName}-${idx}`}
+                              className="relative flex flex-col items-center w-16 group pt-2"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRecAttachmentDocs((prev) => {
+                                    const current = prev[selectedReport.id] || [
+                                      'Document_1.pdf',
+                                      'Document_2.pdf',
+                                    ];
+                                    return {
+                                      ...prev,
+                                      [selectedReport.id]: current.filter(
+                                        (_, i) => i !== idx
+                                      ),
+                                    };
+                                  });
+                                }}
+                                className="absolute top-0 right-0 text-[#94a3b8] hover:text-white cursor-pointer"
+                                title="Remove attachment"
+                              >
+                                <X size={13} />
+                              </button>
+                              <div className="w-11 h-12 rounded flex items-center justify-center text-[#94a3b8]">
+                                <FileText size={32} strokeWidth={1.5} />
+                              </div>
+                              <span
+                                className="text-[11px] text-[#cbd5e1] truncate w-full text-center mt-1"
+                                title={docName}
+                              >
+                                {docName}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   </div>
+                )}
 
-                  {/* Bottom Action Buttons (Work Order shortcut if linked) */}
-                  {selectedReport.woNumber && selectedReport.woNumber !== 'N/A' && (
-                    <div className="border-t border-[#202742] pt-4 flex justify-end gap-3 select-none">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReportDetailsOpen(false);
-                          navigateToWorkOrder(selectedReport.woNumber!);
-                        }}
-                        className="flex items-center gap-2 bg-[#60a5fa] hover:bg-[#3b82f6] text-[#090d16] font-semibold px-4 py-2 rounded-full text-xs transition-colors cursor-pointer shadow active:scale-95"
-                      >
-                        <FileText size={14} />
-                        Work Order ({selectedReport.woNumber})
-                      </button>
-                    </div>
-                  )}
-                </div>
-
+                {/* RIGHT COLUMN LEVEL 1: Embedded Tasks Panel (Attachments 4-14) */}
+                {reportTasksPanelOpen && (
+                  <div className="w-full sm:w-[380px] lg:w-[440px] xl:w-[480px] shrink-0 h-full overflow-hidden animate-fadeIn">
+                    <RecommendationTasksPanel
+                      report={selectedReport}
+                      tasks={tasksList}
+                      equipments={equipments}
+                      workOrders={workOrders}
+                      onClosePanel={() => setReportTasksPanelOpen(false)}
+                      onRefreshAll={async () => {
+                        await fetchTasks();
+                        await fetchReports();
+                        await fetchWorkOrders();
+                      }}
+                      onNavigateToWorkOrder={(woRef) => {
+                        setReportTasksPanelOpen(false);
+                        setReportDetailsOpen(false);
+                        navigateToWorkOrder(woRef);
+                      }}
+                    />
                   </div>
-                </div>
-
-                {/* Bottom Full-Width "Tasks (N) >" Band (Anexos 1, 2 & 9) */}
-                <button
-                  type="button"
-                  onClick={() => setReportTasksPanelOpen((prev) => !prev)}
-                  className={`w-full px-6 py-3.5 border-t border-[#202742] flex items-center justify-between text-xs font-bold transition-colors cursor-pointer shrink-0 select-none ${
-                    reportTasksPanelOpen
-                      ? 'bg-[#04070e] text-white'
-                      : 'bg-[#0d121f] hover:bg-[#131b2e] text-text-primary'
-                  }`}
-                >
-                  <span>
-                    Tasks (
-                    {
-                      tasksList.filter(
-                        (t) => Number(t.reportId) === Number(selectedReport.id)
-                      ).length
-                    }
-                    )
-                  </span>
-                  <ChevronRight
-                    size={16}
-                    className={`transition-transform ${
-                      reportTasksPanelOpen
-                        ? 'text-white translate-x-0.5'
-                        : 'text-text-muted'
-                    }`}
-                  />
-                </button>
+                )}
               </div>
-
-              {/* Right-Side Embedded Tasks Panel for this Recommendation (Anexos 2 a 11) */}
-              {reportTasksPanelOpen && (
-                <div className="w-full sm:w-[380px] lg:w-[440px] xl:w-[480px] shrink-0 h-full overflow-hidden">
-                  <RecommendationTasksPanel
-                    report={selectedReport}
-                    tasks={tasksList}
-                    equipments={equipments}
-                    workOrders={workOrders}
-                    onClosePanel={() => setReportTasksPanelOpen(false)}
-                    onRefreshAll={async () => {
-                      await fetchTasks();
-                      await fetchReports();
-                      await fetchWorkOrders();
-                    }}
-                    onNavigateToWorkOrder={(woRef) => {
-                      setReportTasksPanelOpen(false);
-                      setReportDetailsOpen(false);
-                      navigateToWorkOrder(woRef);
-                    }}
-                  />
-                </div>
-              )}
-            </div>
             </div>
           </div>
         </>
